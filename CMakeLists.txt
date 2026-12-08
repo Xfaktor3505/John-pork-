@@ -5,7 +5,8 @@ include(FetchContent)
 FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.4)
 FetchContent_MakeAvailable(JUCE)
 juce_add_plugin(PhoneVerb
-    PRODUCT_NAME "PhoneVerb"
+    PRODUCT_NAME "TrapPhone"
+    COMPANY_NAME "Mantiskhan"
     PLUGIN_MANUFACTURER_CODE Phvb
     PLUGIN_CODE Pvb1
     FORMATS VST3 Standalone)
