@@ -3,10 +3,185 @@
 #include <atomic>
 #include <cmath>
 #include <complex>
+#include <deque>
 #include <vector>
 
 // ==============================================================================
-// Realistic Studio Hardware + iOS LookAndFeel
+// Synthesized Phone + Arcade SFX Engine
+// ==============================================================================
+struct PhoneSfxSynth
+{
+    enum SfxType
+    {
+        None = 0, Answer = 1, Decline = 2, HangUp = 3, Voicemail = 4,
+        FlappyFlap = 5, FlappyScore = 6, FlappyCrash = 7, CheatUnlock = 8,
+        DtmfBase = 100
+    };
+
+    std::atomic<int> pendingSfx { None };
+    std::atomic<bool> ringtoneOn { false };
+
+    int activeSfx = None;
+    double sfxTime = 0.0;
+    double ph1 = 0.0, ph2 = 0.0;
+    double ringPh1 = 0.0, ringPh2 = 0.0, ringCadence = 0.0;
+    double dtmfF1 = 697.0, dtmfF2 = 1209.0;
+    uint32_t noiseState = 22222u;
+
+    void trigger(int type) { pendingSfx.store(type, std::memory_order_release); }
+    void triggerDtmf(int keyIndex0to11) { pendingSfx.store(DtmfBase + juce::jlimit(0, 11, keyIndex0to11), std::memory_order_release); }
+
+    void reset()
+    {
+        activeSfx = None; sfxTime = 0.0; ph1 = ph2 = 0.0;
+        ringPh1 = ringPh2 = ringCadence = 0.0;
+    }
+
+    float nextNoise()
+    {
+        noiseState = noiseState * 1664525u + 1013904223u;
+        return static_cast<float>(static_cast<int32_t>(noiseState)) / 2147483648.0f;
+    }
+
+    float nextSample(double sr)
+    {
+        if (sr <= 0.0) return 0.0f;
+        const double twoPi = 2.0 * juce::MathConstants<double>::pi;
+
+        const int req = pendingSfx.exchange(None, std::memory_order_acq_rel);
+        if (req != None)
+        {
+            activeSfx = req; sfxTime = 0.0; ph1 = ph2 = 0.0;
+            if (req >= DtmfBase && req < DtmfBase + 12)
+            {
+                const int k = req - DtmfBase;
+                static constexpr double rows[4] = { 697.0, 770.0, 852.0, 941.0 };
+                static constexpr double cols[3] = { 1209.0, 1336.0, 1477.0 };
+                dtmfF1 = rows[k / 3]; dtmfF2 = cols[k % 3];
+            }
+        }
+
+        float out = 0.0f;
+
+        if (ringtoneOn.load(std::memory_order_relaxed))
+        {
+            ringCadence += 1.0 / sr;
+            if (ringCadence >= 2.8) ringCadence -= 2.8;
+            if (ringCadence < 0.95)
+            {
+                ringPh1 += twoPi * 440.0 / sr; ringPh2 += twoPi * 480.0 / sr;
+                const float mod = 0.85f + 0.15f * static_cast<float>(std::sin(twoPi * 20.0 * ringCadence));
+                out += 0.11f * mod * static_cast<float>(std::sin(ringPh1) + std::sin(ringPh2));
+            }
+        }
+
+        if (activeSfx != None)
+        {
+            sfxTime += 1.0 / sr;
+
+            if (activeSfx == Answer)
+            {
+                if (sfxTime < 0.26)
+                {
+                    const double freq = (sfxTime < 0.11) ? 587.33 : 880.0;
+                    const double segT = (sfxTime < 0.11) ? sfxTime : (sfxTime - 0.11);
+                    ph1 += twoPi * freq / sr;
+                    out += 0.22f * static_cast<float>(std::exp(-segT * 18.0) * std::sin(ph1));
+                }
+                else activeSfx = None;
+            }
+            else if (activeSfx == Decline)
+            {
+                if (sfxTime < 0.72)
+                {
+                    if (std::fmod(sfxTime, 0.24) < 0.14)
+                    {
+                        ph1 += twoPi * 480.0 / sr; ph2 += twoPi * 620.0 / sr;
+                        out += 0.13f * static_cast<float>(std::sin(ph1) + std::sin(ph2));
+                    }
+                }
+                else activeSfx = None;
+            }
+            else if (activeSfx == HangUp)
+            {
+                if (sfxTime < 0.36)
+                {
+                    const double freq = (sfxTime < 0.11) ? 659.25 : (sfxTime < 0.22 ? 493.88 : 369.99);
+                    const double segT = std::fmod(sfxTime, 0.11);
+                    ph1 += twoPi * freq / sr;
+                    out += 0.22f * static_cast<float>(std::exp(-segT * 16.0) * std::sin(ph1));
+                }
+                else activeSfx = None;
+            }
+            else if (activeSfx == Voicemail)
+            {
+                if (sfxTime < 0.42)
+                {
+                    const float env = (sfxTime < 0.01) ? static_cast<float>(sfxTime / 0.01)
+                                    : (sfxTime > 0.38 ? static_cast<float>((0.42 - sfxTime) / 0.04) : 1.0f);
+                    ph1 += twoPi * 1000.0 / sr;
+                    out += 0.18f * env * static_cast<float>(std::sin(ph1));
+                }
+                else activeSfx = None;
+            }
+            else if (activeSfx == CheatUnlock)
+            {
+                if (sfxTime < 0.44)
+                {
+                    static constexpr double notes[4] = { 523.25, 659.25, 783.99, 1046.50 };
+                    const int idx = juce::jlimit(0, 3, static_cast<int>(sfxTime / 0.11));
+                    const double segT = std::fmod(sfxTime, 0.11);
+                    ph1 += twoPi * notes[idx] / sr;
+                    out += 0.22f * static_cast<float>(std::exp(-segT * 14.0) * std::sin(ph1));
+                }
+                else activeSfx = None;
+            }
+            else if (activeSfx == FlappyFlap)
+            {
+                if (sfxTime < 0.09)
+                {
+                    ph1 += twoPi * (260.0 + (sfxTime / 0.09) * 420.0) / sr;
+                    out += 0.18f * static_cast<float>(std::exp(-sfxTime * 28.0) * std::sin(ph1));
+                }
+                else activeSfx = None;
+            }
+            else if (activeSfx == FlappyScore)
+            {
+                if (sfxTime < 0.22)
+                {
+                    const double freq = (sfxTime < 0.08) ? 987.77 : 1318.51;
+                    const double segT = (sfxTime < 0.08) ? sfxTime : (sfxTime - 0.08);
+                    ph1 += twoPi * freq / sr;
+                    out += 0.18f * static_cast<float>(std::exp(-segT * 18.0) * std::sin(ph1));
+                }
+                else activeSfx = None;
+            }
+            else if (activeSfx == FlappyCrash)
+            {
+                if (sfxTime < 0.28)
+                {
+                    ph1 += twoPi * (170.0 * std::exp(-sfxTime * 6.0)) / sr;
+                    const float env = static_cast<float>(std::exp(-sfxTime * 11.0));
+                    out += 0.24f * env * (0.6f * static_cast<float>(std::sin(ph1)) + 0.4f * nextNoise());
+                }
+                else activeSfx = None;
+            }
+            else if (activeSfx >= DtmfBase && activeSfx < DtmfBase + 12)
+            {
+                if (sfxTime < 0.18)
+                {
+                    ph1 += twoPi * dtmfF1 / sr; ph2 += twoPi * dtmfF2 / sr;
+                    out += 0.14f * static_cast<float>(std::sin(ph1) + std::sin(ph2));
+                }
+                else activeSfx = None;
+            }
+        }
+        return out;
+    }
+};
+
+// ==============================================================================
+// Ultra Studio Hardware + iOS LookAndFeel
 // ==============================================================================
 class StudioLookAndFeel : public juce::LookAndFeel_V4
 {
@@ -16,79 +191,68 @@ public:
                           juce::Slider& slider) override
     {
         const auto bounds = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
-                                                   static_cast<float>(width), static_cast<float>(height)).reduced(6.0f);
+                                                   static_cast<float>(width), static_cast<float>(height)).reduced(5.0f);
         const float radius = std::min(bounds.getWidth(), bounds.getHeight()) * 0.5f;
-        const float cx = bounds.getCentreX();
-        const float cy = bounds.getCentreY();
+        const float cx = bounds.getCentreX(), cy = bounds.getCentreY();
         const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
         const auto accent = slider.findColour(juce::Slider::rotarySliderFillColourId);
 
-        // Outer recessed LED track
-        const float trackR = radius - 3.0f;
-        juce::Path bgArc;
-        bgArc.addCentredArc(cx, cy, trackR, trackR, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
-        g.setColour(juce::Colour(0xff090b10));
-        g.strokePath(bgArc, juce::PathStrokeType(5.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-
-        // Glowing active LED arc
-        if (sliderPos > 0.001f)
+        for (int i = 0; i < 11; ++i)
         {
-            juce::Path valArc;
-            valArc.addCentredArc(cx, cy, trackR, trackR, 0.0f, rotaryStartAngle, angle, true);
-            g.setColour(accent.withAlpha(0.28f));
-            g.strokePath(valArc, juce::PathStrokeType(8.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            g.setColour(accent);
-            g.strokePath(valArc, juce::PathStrokeType(4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            const float norm = static_cast<float>(i) / 10.0f;
+            const float a = rotaryStartAngle + norm * (rotaryEndAngle - rotaryStartAngle) - juce::MathConstants<float>::halfPi;
+            const bool lit = norm <= sliderPos + 0.01f;
+            g.setColour(lit ? accent.withAlpha(0.85f) : juce::Colours::white.withAlpha(0.15f));
+            g.drawLine(cx + std::cos(a) * (radius - 0.5f), cy + std::sin(a) * (radius - 0.5f),
+                       cx + std::cos(a) * (radius - 4.0f), cy + std::sin(a) * (radius - 4.0f), lit ? 1.6f : 1.0f);
         }
 
-        // Drop shadow under metallic knob body
-        const float knobR = radius * 0.72f;
-        g.setColour(juce::Colours::black.withAlpha(0.65f));
-        g.fillEllipse(cx - knobR, cy - knobR + 3.5f, knobR * 2.0f, knobR * 2.0f);
+        const float trackR = radius - 7.5f;
+        juce::Path bgArc; bgArc.addCentredArc(cx, cy, trackR, trackR, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
+        g.setColour(juce::Colour(0xff07090e));
+        g.strokePath(bgArc, juce::PathStrokeType(4.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        // Outer machined metallic ring
-        juce::ColourGradient rimGrad(juce::Colour(0xff525866), cx, cy - knobR,
-                                     juce::Colour(0xff181b22), cx, cy + knobR, false);
-        g.setGradientFill(rimGrad);
+        if (sliderPos > 0.001f)
+        {
+            juce::Path valArc; valArc.addCentredArc(cx, cy, trackR, trackR, 0.0f, rotaryStartAngle, angle, true);
+            g.setColour(accent.withAlpha(0.3f));
+            g.strokePath(valArc, juce::PathStrokeType(7.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour(accent);
+            g.strokePath(valArc, juce::PathStrokeType(3.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        const float knobR = radius * 0.66f;
+        g.setColour(juce::Colours::black.withAlpha(0.72f));
+        g.fillEllipse(cx - knobR, cy - knobR + 3.5f, knobR * 2.0f, knobR * 2.0f);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff64748b), cx, cy - knobR,
+                                               juce::Colour(0xff111318), cx, cy + knobR, false));
         g.fillEllipse(cx - knobR, cy - knobR, knobR * 2.0f, knobR * 2.0f);
 
-        // Inner brushed anodized cap
-        const float capR = knobR * 0.84f;
-        juce::ColourGradient capGrad(juce::Colour(0xff2c313c), cx - capR * 0.4f, cy - capR * 0.4f,
-                                     juce::Colour(0xff111318), cx + capR * 0.5f, cy + capR * 0.6f, true);
-        g.setGradientFill(capGrad);
+        const float capR = knobR * 0.85f;
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff333947), cx - capR * 0.35f, cy - capR * 0.35f,
+                                               juce::Colour(0xff0f1218), cx + capR * 0.5f, cy + capR * 0.6f, true));
         g.fillEllipse(cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.18f));
+        g.drawEllipse(cx - capR, cy - capR, capR * 2.0f, capR * 2.0f, 0.9f);
 
-        // Subtle specular highlight
-        g.setColour(juce::Colours::white.withAlpha(0.14f));
-        g.drawEllipse(cx - capR, cy - capR, capR * 2.0f, capR * 2.0f, 1.0f);
-
-        // Glowing pointer notch
-        juce::Path pointer;
-        const float pLen = capR * 0.62f;
-        pointer.addRoundedRectangle(-2.0f, -capR + 4.0f, 4.0f, pLen, 2.0f);
+        juce::Path pointer; pointer.addRoundedRectangle(-1.8f, -capR + 3.5f, 3.6f, capR * 0.58f, 1.8f);
         pointer.applyTransform(juce::AffineTransform::rotation(angle).translated(cx, cy));
-        g.setColour(accent);
-        g.fillPath(pointer);
+        g.setColour(accent); g.fillPath(pointer);
     }
 
     void drawLinearSlider(juce::Graphics& g, int x, int y, int width, int height,
-                          float sliderPos, float /*minSliderPos*/, float /*maxSliderPos*/,
-                          const juce::Slider::SliderStyle style, juce::Slider& slider) override
+                          float sliderPos, float, float, const juce::Slider::SliderStyle style, juce::Slider& slider) override
     {
         if (style != juce::Slider::LinearVertical)
         {
             LookAndFeel_V4::drawLinearSlider(g, x, y, width, height, sliderPos, 0, 0, style, slider);
             return;
         }
-
         const float cx = x + width * 0.5f;
-        const float trackTop = static_cast<float>(y + 10);
-        const float trackBot = static_cast<float>(y + height - 10);
+        const float trackTop = static_cast<float>(y + 10), trackBot = static_cast<float>(y + height - 10);
         const auto accent = slider.findColour(juce::Slider::trackColourId);
 
-        // Console scale ticks
-        g.setColour(juce::Colours::white.withAlpha(0.16f));
+        g.setColour(juce::Colours::white.withAlpha(0.18f));
         for (int i = 0; i <= 10; ++i)
         {
             const float ty = trackTop + (trackBot - trackTop) * (i / 10.0f);
@@ -97,89 +261,139 @@ public:
             g.drawHorizontalLine(static_cast<int>(ty), cx + 10.0f, cx + 10.0f + tw);
         }
 
-        // Recessed slot
-        g.setColour(juce::Colour(0xff07090e));
+        g.setColour(juce::Colour(0xff06080c));
         g.fillRoundedRectangle(cx - 4.0f, trackTop, 8.0f, trackBot - trackTop, 4.0f);
-
-        // Lit fill
-        g.setColour(accent.withAlpha(0.75f));
+        g.setColour(accent.withAlpha(0.8f));
         g.fillRoundedRectangle(cx - 2.5f, sliderPos, 5.0f, std::max(0.0f, trackBot - sliderPos), 2.5f);
 
-        // 3D Hardware Fader Cap
-        auto cap = juce::Rectangle<float>(cx - 19.0f, sliderPos - 13.0f, 38.0f, 26.0f);
-        g.setColour(juce::Colours::black.withAlpha(0.6f));
+        auto cap = juce::Rectangle<float>(cx - 20.0f, sliderPos - 13.0f, 40.0f, 26.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.65f));
         g.fillRoundedRectangle(cap.translated(0.0f, 3.0f), 5.0f);
-
-        juce::ColourGradient cg(juce::Colour(0xff64748b), cap.getTopLeft(),
-                                juce::Colour(0xff1e293b), cap.getBottomLeft(), false);
-        g.setGradientFill(cg);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff64748b), cap.getTopLeft(), juce::Colour(0xff1e293b), cap.getBottomLeft(), false));
         g.fillRoundedRectangle(cap, 5.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.25f));
-        g.drawRoundedRectangle(cap, 5.0f, 1.0f);
-
-        // Center grip line
-        g.setColour(accent);
-        g.fillRect(cap.getX() + 4.0f, cap.getCentreY() - 1.2f, cap.getWidth() - 8.0f, 2.4f);
+        g.setColour(juce::Colours::white.withAlpha(0.28f)); g.drawRoundedRectangle(cap, 5.0f, 1.0f);
+        g.setColour(accent); g.fillRect(cap.getX() + 4.0f, cap.getCentreY() - 1.2f, cap.getWidth() - 8.0f, 2.4f);
     }
 
     void drawToggleButton(juce::Graphics& g, juce::ToggleButton& button, bool, bool) override
     {
         auto b = button.getLocalBounds().toFloat();
         const bool on = button.getToggleState();
-        const float swW = 42.0f, swH = 24.0f;
+        const float swW = 44.0f, swH = 24.0f;
         auto sw = juce::Rectangle<float>(b.getX() + 2.0f, b.getCentreY() - swH * 0.5f, swW, swH);
 
-        // iOS Pill Switch
         g.setColour(on ? juce::Colour(0xff22c55e) : juce::Colour(0xff334155));
         g.fillRoundedRectangle(sw, swH * 0.5f);
-
         const float thumbR = swH - 4.0f;
         const float thumbX = on ? (sw.getRight() - thumbR - 2.0f) : (sw.getX() + 2.0f);
-        g.setColour(juce::Colours::black.withAlpha(0.25f));
-        g.fillEllipse(thumbX, sw.getY() + 3.0f, thumbR, thumbR);
-        g.setColour(juce::Colours::white);
-        g.fillEllipse(thumbX, sw.getY() + 2.0f, thumbR, thumbR);
+        g.setColour(juce::Colours::black.withAlpha(0.28f)); g.fillEllipse(thumbX, sw.getY() + 3.0f, thumbR, thumbR);
+        g.setColour(juce::Colours::white); g.fillEllipse(thumbX, sw.getY() + 2.0f, thumbR, thumbR);
 
-        g.setColour(juce::Colours::white);
-        g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
         g.drawText(button.getButtonText(), static_cast<int>(sw.getRight() + 10.0f), 0,
                    static_cast<int>(b.getWidth() - swW - 12.0f), static_cast<int>(b.getHeight()),
                    juce::Justification::centredLeft);
     }
 
+    void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& bg, bool hover, bool down) override
+    {
+        auto r = button.getLocalBounds().toFloat().reduced(1.0f);
+        auto c = down ? bg.darker(0.2f) : (hover ? bg.brighter(0.12f) : bg);
+        g.setGradientFill(juce::ColourGradient(c.brighter(0.1f), r.getTopLeft(), c.darker(0.15f), r.getBottomLeft(), false));
+        g.fillRoundedRectangle(r, 10.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.16f)); g.drawRoundedRectangle(r, 10.0f, 1.0f);
+    }
+
     void drawComboBox(juce::Graphics& g, int width, int height, bool, int, int, int, int, juce::ComboBox&) override
     {
         auto r = juce::Rectangle<float>(0, 0, static_cast<float>(width), static_cast<float>(height)).reduced(1.0f);
-        g.setColour(juce::Colour(0xff1e293b));
-        g.fillRoundedRectangle(r, 9.0f);
-        g.setColour(juce::Colour(0xff475569));
-        g.drawRoundedRectangle(r, 9.0f, 1.0f);
-
+        g.setColour(juce::Colour(0xff1e293b)); g.fillRoundedRectangle(r, 9.0f);
+        g.setColour(juce::Colour(0xff475569)); g.drawRoundedRectangle(r, 9.0f, 1.0f);
         juce::Path arrow;
         const float ax = width - 16.0f, ay = height * 0.5f;
-        arrow.startNewSubPath(ax - 4.0f, ay - 2.0f);
-        arrow.lineTo(ax, ay + 3.0f);
-        arrow.lineTo(ax + 4.0f, ay - 2.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.8f));
-        g.strokePath(arrow, juce::PathStrokeType(1.8f));
+        arrow.startNewSubPath(ax - 4.0f, ay - 2.0f); arrow.lineTo(ax, ay + 3.0f); arrow.lineTo(ax + 4.0f, ay - 2.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.85f)); g.strokePath(arrow, juce::PathStrokeType(1.8f));
     }
 };
 
 // ==============================================================================
-// Pure C++ 512-Point Radix-2 FFT
+// Call Circle Button & DTMF Keypad Button
+// ==============================================================================
+class CallCircleButton : public juce::Button
+{
+public:
+    CallCircleButton(const juce::String& label, juce::Colour color, bool isAnswerStyle)
+        : juce::Button(label), col(color), answerStyle(isAnswerStyle) {}
+
+    void paintButton(juce::Graphics& g, bool hover, bool down) override
+    {
+        auto b = getLocalBounds().toFloat();
+        auto circle = b.removeFromTop(64.0f).withSizeKeepingCentre(64.0f, 64.0f);
+        if (down) circle = circle.reduced(2.0f);
+
+        g.setColour(col.withAlpha(0.32f)); g.fillEllipse(circle.expanded(4.0f));
+        auto c = hover ? col.brighter(0.12f) : col;
+        g.setGradientFill(juce::ColourGradient(c.brighter(0.15f), circle.getTopLeft(), c.darker(0.15f), circle.getBottomRight(), false));
+        g.fillEllipse(circle);
+
+        g.setColour(juce::Colours::white);
+        juce::Path handset;
+        handset.addRoundedRectangle(-14.0f, -4.5f, 28.0f, 9.0f, 4.5f);
+        handset.addRoundedRectangle(-14.0f, 0.0f, 8.0f, 9.0f, 3.0f);
+        handset.addRoundedRectangle(6.0f, 0.0f, 8.0f, 9.0f, 3.0f);
+        handset.applyTransform(juce::AffineTransform::rotation(answerStyle ? -0.65f : 0.0f).translated(circle.getCentreX(), circle.getCentreY() - (answerStyle ? 0.0f : 2.0f)));
+        g.fillPath(handset);
+
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+        g.drawText(getButtonText(), b.toNearestInt(), juce::Justification::centred);
+    }
+
+private:
+    juce::Colour col; bool answerStyle;
+};
+
+class DtmfKeyButton : public juce::Button
+{
+public:
+    DtmfKeyButton() : juce::Button("") {}
+    void setup(const juce::String& d, const juce::String& sub) { digit = d; subText = sub; repaint(); }
+
+    void paintButton(juce::Graphics& g, bool hover, bool down) override
+    {
+        auto b = getLocalBounds().toFloat().reduced(4.0f);
+        const float sz = std::min(b.getWidth(), b.getHeight());
+        auto circle = b.withSizeKeepingCentre(sz, sz);
+
+        g.setColour(down ? juce::Colours::white.withAlpha(0.38f)
+                         : (hover ? juce::Colours::white.withAlpha(0.22f) : juce::Colours::white.withAlpha(0.13f)));
+        g.fillEllipse(circle);
+        g.setColour(juce::Colours::white.withAlpha(0.16f)); g.drawEllipse(circle, 1.0f);
+
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(24.0f, juce::Font::bold));
+        g.drawText(digit, circle.withTrimmedBottom(subText.isEmpty() ? 0.0f : 12.0f).toNearestInt(), juce::Justification::centred);
+
+        if (subText.isNotEmpty())
+        {
+            g.setColour(juce::Colours::white.withAlpha(0.65f)); g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
+            g.drawText(subText, circle.withTrimmedTop(36.0f).toNearestInt(), juce::Justification::centred);
+        }
+    }
+
+private:
+    juce::String digit, subText;
+};
+
+// ==============================================================================
+// Pure C++ 512-Point Radix-2 FFT & Biquad Filter
 // ==============================================================================
 struct SimpleFFT512
 {
     static constexpr int N = 512;
-
     static void computeMagnitudes(const float* timeDomain, float* outMagDb)
     {
         std::array<std::complex<float>, N> data;
         for (int i = 0; i < N; ++i)
-        {
-            const float win = 0.5f * (1.0f - std::cos(2.0f * juce::MathConstants<float>::pi * i / (N - 1)));
-            data[i] = { timeDomain[i] * win, 0.0f };
-        }
+            data[i] = { timeDomain[i] * 0.5f * (1.0f - std::cos(2.0f * juce::MathConstants<float>::pi * i / (N - 1))), 0.0f };
         for (int i = 1, j = 0; i < N; ++i)
         {
             int bit = N >> 1;
@@ -196,86 +410,45 @@ struct SimpleFFT512
                 std::complex<float> w(1.0f, 0.0f);
                 for (int j = 0; j < len / 2; ++j)
                 {
-                    auto u = data[i + j];
-                    auto v = data[i + j + len / 2] * w;
-                    data[i + j] = u + v;
-                    data[i + j + len / 2] = u - v;
-                    w *= wlen;
+                    auto u = data[i + j], v = data[i + j + len / 2] * w;
+                    data[i + j] = u + v; data[i + j + len / 2] = u - v; w *= wlen;
                 }
             }
         }
         for (int i = 0; i < N / 2; ++i)
-        {
-            const float mag = std::abs(data[i]) / (N * 0.25f);
-            outMagDb[i] = juce::jlimit(-72.0f, 6.0f, 20.0f * std::log10(std::max(1e-6f, mag)));
-        }
+            outMagDb[i] = juce::jlimit(-72.0f, 6.0f, 20.0f * std::log10(std::max(1e-6f, std::abs(data[i]) / (N * 0.25f))));
     }
 };
 
-// ==============================================================================
-// Pure C++ Biquad Filter
-// ==============================================================================
 struct BiquadFilter
 {
     enum Type { LowCut = 0, LowShelf, Bell, HighShelf, HighCut };
-
     double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0;
     double z1[2] = { 0.0, 0.0 }, z2[2] = { 0.0, 0.0 };
-
     void reset() { z1[0] = z1[1] = z2[0] = z2[1] = 0.0; }
 
     void update(int type, double sampleRate, double freq, double q, double gainDb)
     {
         if (sampleRate <= 0.0) return;
-        freq = juce::jlimit(20.0, sampleRate * 0.45, freq);
-        q = juce::jlimit(0.1, 18.0, q);
+        freq = juce::jlimit(20.0, sampleRate * 0.45, freq); q = juce::jlimit(0.1, 18.0, q);
         const double w0 = 2.0 * juce::MathConstants<double>::pi * freq / sampleRate;
-        const double cosW0 = std::cos(w0), sinW0 = std::sin(w0);
-        const double alpha = sinW0 / (2.0 * q);
-        const double A = std::pow(10.0, gainDb / 40.0);
-
+        const double cosW0 = std::cos(w0), sinW0 = std::sin(w0), alpha = sinW0 / (2.0 * q), A = std::pow(10.0, gainDb / 40.0);
         double a0 = 1.0;
         switch (type)
         {
-            case LowCut:
-                b0 = (1.0 + cosW0) * 0.5; b1 = -(1.0 + cosW0); b2 = (1.0 + cosW0) * 0.5;
-                a0 = 1.0 + alpha; a1 = -2.0 * cosW0; a2 = 1.0 - alpha; break;
-            case HighCut:
-                b0 = (1.0 - cosW0) * 0.5; b1 = 1.0 - cosW0; b2 = (1.0 - cosW0) * 0.5;
-                a0 = 1.0 + alpha; a1 = -2.0 * cosW0; a2 = 1.0 - alpha; break;
-            case LowShelf:
-            {
-                const double beta = 2.0 * std::sqrt(A) * alpha;
-                b0 = A * ((A + 1.0) - (A - 1.0) * cosW0 + beta);
-                b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cosW0);
-                b2 = A * ((A + 1.0) - (A - 1.0) * cosW0 - beta);
-                a0 = (A + 1.0) + (A - 1.0) * cosW0 + beta;
-                a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cosW0);
-                a2 = (A + 1.0) + (A - 1.0) * cosW0 - beta; break;
-            }
-            case HighShelf:
-            {
-                const double beta = 2.0 * std::sqrt(A) * alpha;
-                b0 = A * ((A + 1.0) + (A - 1.0) * cosW0 + beta);
-                b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosW0);
-                b2 = A * ((A + 1.0) + (A - 1.0) * cosW0 - beta);
-                a0 = (A + 1.0) - (A - 1.0) * cosW0 + beta;
-                a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosW0);
-                a2 = (A + 1.0) - (A - 1.0) * cosW0 - beta; break;
-            }
-            default:
-                b0 = 1.0 + alpha * A; b1 = -2.0 * cosW0; b2 = 1.0 - alpha * A;
-                a0 = 1.0 + alpha / A; a1 = -2.0 * cosW0; a2 = 1.0 - alpha / A; break;
+            case LowCut: b0 = (1.0 + cosW0) * 0.5; b1 = -(1.0 + cosW0); b2 = (1.0 + cosW0) * 0.5; a0 = 1.0 + alpha; a1 = -2.0 * cosW0; a2 = 1.0 - alpha; break;
+            case HighCut: b0 = (1.0 - cosW0) * 0.5; b1 = 1.0 - cosW0; b2 = (1.0 - cosW0) * 0.5; a0 = 1.0 + alpha; a1 = -2.0 * cosW0; a2 = 1.0 - alpha; break;
+            case LowShelf: { const double beta = 2.0 * std::sqrt(A) * alpha; b0 = A * ((A + 1.0) - (A - 1.0) * cosW0 + beta); b1 = 2.0 * A * ((A - 1.0) - (A + 1.0) * cosW0); b2 = A * ((A + 1.0) - (A - 1.0) * cosW0 - beta); a0 = (A + 1.0) + (A - 1.0) * cosW0 + beta; a1 = -2.0 * ((A - 1.0) + (A + 1.0) * cosW0); a2 = (A + 1.0) + (A - 1.0) * cosW0 - beta; break; }
+            case HighShelf: { const double beta = 2.0 * std::sqrt(A) * alpha; b0 = A * ((A + 1.0) + (A - 1.0) * cosW0 + beta); b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosW0); b2 = A * ((A + 1.0) + (A - 1.0) * cosW0 - beta); a0 = (A + 1.0) - (A - 1.0) * cosW0 + beta; a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosW0); a2 = (A + 1.0) - (A - 1.0) * cosW0 - beta; break; }
+            default: b0 = 1.0 + alpha * A; b1 = -2.0 * cosW0; b2 = 1.0 - alpha * A; a0 = 1.0 + alpha / A; a1 = -2.0 * cosW0; a2 = 1.0 - alpha / A; break;
         }
         b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0;
     }
 
     inline float process(int ch, float in)
     {
-        const double x = static_cast<double>(in);
-        const double y = b0 * x + z1[ch];
-        z1[ch] = b1 * x - a1 * y + z2[ch];
-        z2[ch] = b2 * x - a2 * y;
+        const double x = static_cast<double>(in), y = b0 * x + z1[ch];
+        z1[ch] = b1 * x - a1 * y + z2[ch]; z2[ch] = b2 * x - a2 * y;
         return static_cast<float>(y);
     }
 
@@ -334,11 +507,11 @@ public:
              + shaperCurve[idx1].load(std::memory_order_relaxed) * frac;
     }
 
-    void prepareToPlay(double sampleRate, int /*samplesPerBlock*/) override
+    void prepareToPlay(double sampleRate, int) override
     {
         currentSampleRate = sampleRate;
         reverb.setSampleRate(sampleRate); reverb.reset();
-
+        phoneSfx.reset();
         for (auto& f : eqFilters) f.reset();
         phoneHP.reset(); phoneLP.reset();
         phoneHP.update(BiquadFilter::LowCut, sampleRate, 320.0, 0.8, 0.0);
@@ -354,8 +527,7 @@ public:
         htWriteIdx = 0; htReadPos = 0.0; htLoopCounter = 0;
 
         rvoxEnv = 0.0f; rvoxGateEnv = 1.0f;
-        crushCounter = 0; crushHold[0] = crushHold[1] = 0.0f;
-        ringPhase1 = ringPhase2 = ringCadence = shaperPhase = 0.0;
+        crushCounter = 0; crushHold[0] = crushHold[1] = 0.0f; shaperPhase = 0.0;
     }
 
     void releaseResources() override {}
@@ -398,11 +570,12 @@ public:
                                     apvts.getRawParameterValue("eq_q" + juce::String(b))->load(),
                                     apvts.getRawParameterValue("eq_g" + juce::String(b))->load());
 
-        const float instaAmt = juce::jlimit(0.0f, 1.0f, apvts.getRawParameterValue("insta_scroll")->load() / 75.0f);
+        // InstaMix Soundgoodizer (0..100 scrolls)
+        const float instaAmt = juce::jlimit(0.0f, 1.0f, apvts.getRawParameterValue("insta_scroll")->load() / 100.0f);
         if (instaAmt > 0.001f)
         {
-            instaLow.update(BiquadFilter::LowShelf, currentSampleRate, 115.0, 0.7, instaAmt * 4.5);
-            instaHigh.update(BiquadFilter::HighShelf, currentSampleRate, 7500.0, 0.7, instaAmt * 4.0);
+            instaLow.update(BiquadFilter::LowShelf, currentSampleRate, 115.0, 0.7, instaAmt * 4.8);
+            instaHigh.update(BiquadFilter::HighShelf, currentSampleRate, 7500.0, 0.7, instaAmt * 4.2);
         }
 
         const bool ozOn = apvts.getRawParameterValue("oz_on")->load() > 0.5f;
@@ -462,26 +635,13 @@ public:
         const bool delPingPong = apvts.getRawParameterValue("del_pp")->load() > 0.5f;
         const int delBufLen = static_cast<int>(delayBuf[0].size());
         const int delSamples = juce::jlimit(1, std::max(1, delBufLen - 2), static_cast<int>(delMs * 0.001 * currentSampleRate));
-
         const bool phoneFxOn = apvts.getRawParameterValue("phone_fx")->load() > 0.5f;
-        const bool ringOn = ringtonePlaying.load();
 
         float maxRvoxGR = 0.0f;
 
         for (int i = 0; i < numSamples; ++i)
         {
-            float ringSample = 0.0f;
-            if (ringOn)
-            {
-                ringCadence += 1.0 / currentSampleRate;
-                if (ringCadence >= 3.0) ringCadence -= 3.0;
-                if (ringCadence < 1.0)
-                {
-                    ringPhase1 += 2.0 * juce::MathConstants<double>::pi * 440.0 / currentSampleRate;
-                    ringPhase2 += 2.0 * juce::MathConstants<double>::pi * 480.0 / currentSampleRate;
-                    ringSample = static_cast<float>(0.12 * (std::sin(ringPhase1) + std::sin(ringPhase2)));
-                }
-            }
+            const float sfxSample = phoneSfx.nextSample(currentSampleRate);
 
             shaperPhase += shaperInc;
             if (shaperPhase >= 1.0) shaperPhase -= 1.0;
@@ -490,8 +650,8 @@ public:
             const bool updateCrush = (++crushCounter >= downsample);
             if (updateCrush) crushCounter = 0;
 
-            float s[2] = { buffer.getSample(0, i) + ringSample,
-                           (numCh > 1 ? buffer.getSample(1, i) : buffer.getSample(0, i)) + ringSample };
+            float s[2] = { buffer.getSample(0, i) + sfxSample,
+                           (numCh > 1 ? buffer.getSample(1, i) : buffer.getSample(0, i)) + sfxSample };
 
             if (htBufLen > 0)
             {
@@ -592,10 +752,10 @@ public:
                 for (int ch = 0; ch < 2; ++ch)
                 {
                     float g = instaHigh.process(ch, instaLow.process(ch, s[ch]));
-                    g = std::tanh(g * (1.0f + instaAmt * 1.4f)) / (1.0f + instaAmt * 0.35f);
-                    s[ch] = s[ch] * (1.0f - instaAmt * 0.75f) + g * (instaAmt * 0.75f);
+                    g = std::tanh(g * (1.0f + instaAmt * 1.45f)) / (1.0f + instaAmt * 0.35f);
+                    s[ch] = s[ch] * (1.0f - instaAmt * 0.78f) + g * (instaAmt * 0.78f);
                 }
-                const float mid = 0.5f * (s[0] + s[1]), side = 0.5f * (s[0] - s[1]) * (1.0f + instaAmt * 0.35f);
+                const float mid = 0.5f * (s[0] + s[1]), side = 0.5f * (s[0] - s[1]) * (1.0f + instaAmt * 0.38f);
                 s[0] = mid + side; s[1] = mid - side;
             }
 
@@ -680,10 +840,59 @@ public:
         setP("rvox_on", 0.0f); setP("oz_on", 0.0f); setP("ht_on", 0.0f); setP("sm_on", 0.0f);
 
         if (idx == 1) { setP("rev_wet", 0.42f); setP("phone_fx", 1.0f); setP("del_on", 1.0f); }
-        else if (idx == 2) { setP("insta_scroll", 75.0f); setP("oz_on", 1.0f); setP("oz_max", 6.0f); }
+        else if (idx == 2) { setP("insta_scroll", 100.0f); setP("oz_on", 1.0f); setP("oz_max", 6.0f); }
         else if (idx == 3) { setP("ht_on", 1.0f); setP("ht_mix", 0.85f); setP("sm_on", 1.0f); setP("sm_mix", 0.45f); }
         else if (idx == 4) { setP("rvox_on", 1.0f); setP("rvox_comp", -14.0f); setP("del_on", 1.0f); setP("del_mix", 0.2f); }
         else if (idx == 5) { setP("sat_on", 1.0f); setP("sat_mode", 2.0f); setP("sat_drive", 0.8f); setP("bit_on", 1.0f); }
+    }
+
+    // Secret DTMF Cheat Codes
+    juce::String tryCheatCode(const juce::String& code)
+    {
+        auto setP = [this](const juce::String& id, float val)
+        {
+            if (auto* p = apvts.getParameter(id)) p->setValueNotifyingHost(p->convertTo0to1(val));
+        };
+        if (code == "808")
+        {
+            applyFactoryPreset(0);
+            setP("sat_on", 1.0f); setP("sat_mode", 2.0f); setP("sat_drive", 0.85f);
+            setP("oz_on", 1.0f); setP("oz_punch", 0.95f); setP("oz_max", 8.0f);
+            phoneSfx.trigger(PhoneSfxSynth::CheatUnlock);
+            return "CHEAT: 808 GOD MODE!";
+        }
+        if (code == "420")
+        {
+            applyFactoryPreset(0);
+            setP("ht_on", 1.0f); setP("ht_mix", 0.8f);
+            setP("sm_on", 1.0f); setP("sm_mix", 0.55f); setP("sm_warp", 0.85f);
+            setP("del_on", 1.0f); setP("del_mix", 0.3f);
+            phoneSfx.trigger(PhoneSfxSynth::CheatUnlock);
+            return "CHEAT: CLOUD 9!";
+        }
+        if (code == "911")
+        {
+            applyFactoryPreset(0);
+            setP("bit_on", 1.0f); setP("bit_depth", 5.0f); setP("bit_rate", 10.0f);
+            setP("phone_fx", 1.0f); setP("rev_wet", 0.6f);
+            phoneSfx.trigger(PhoneSfxSynth::CheatUnlock);
+            return "CHEAT: EMERGENCY LINE!";
+        }
+        if (code == "777")
+        {
+            applyFactoryPreset(0);
+            setP("insta_scroll", 100.0f); setP("oz_on", 1.0f); setP("oz_max", 7.0f);
+            setP("rvox_on", 1.0f); setP("rvox_comp", -12.0f);
+            phoneSfx.trigger(PhoneSfxSynth::CheatUnlock);
+            return "CHEAT: JACKPOT MIX!";
+        }
+        if (code == "000")
+        {
+            applyFactoryPreset(0);
+            phoneSfx.trigger(PhoneSfxSynth::CheatUnlock);
+            return "CHEAT: CLEAN SLATE!";
+        }
+        return {};
     }
 
     juce::AudioProcessorEditor* createEditor() override;
@@ -724,9 +933,9 @@ public:
     }
 
     juce::AudioProcessorValueTreeState apvts;
+    PhoneSfxSynth phoneSfx;
     juce::String callerName = "John Pork", callerImagePath, wallpaperPath;
     int wallpaperIdx = 0;
-    std::atomic<bool> ringtonePlaying { false };
     std::atomic<float> rvoxGRDb { 0.0f }, uiShaperPhase { 0.0f }, peakL { 0.0f }, peakR { 0.0f };
     std::array<std::atomic<float>, ShaperPoints> shaperCurve;
 
@@ -736,7 +945,7 @@ private:
         std::vector<std::unique_ptr<juce::RangedAudioParameter>> p;
         p.push_back(std::make_unique<juce::AudioParameterBool>("bypass", "Airplane Mode", false));
         p.push_back(std::make_unique<juce::AudioParameterFloat>("master_db", "Master", -24.0f, 12.0f, 0.0f));
-        p.push_back(std::make_unique<juce::AudioParameterFloat>("insta_scroll", "InstaMix Scroll", 0.0f, 75.0f, 0.0f));
+        p.push_back(std::make_unique<juce::AudioParameterFloat>("insta_scroll", "InstaMix Scroll", 0.0f, 100.0f, 0.0f));
 
         p.push_back(std::make_unique<juce::AudioParameterFloat>("rev_wet", "Wet", 0.0f, 1.0f, 0.0f));
         p.push_back(std::make_unique<juce::AudioParameterFloat>("rev_dry", "Dry", 0.0f, 1.0f, 0.85f));
@@ -808,7 +1017,7 @@ private:
     BiquadFilter phoneHP, phoneLP, instaLow, instaHigh, ozLow, ozHigh;
     std::vector<float> delayBuf[2], smBuf[2], htBuf[2];
     int delayWriteIdx = 0, smWriteIdx = 0, htWriteIdx = 0, htLoopCounter = 0, crushCounter = 0;
-    double htReadPos = 0.0, smLfoPhase = 0.0, ringPhase1 = 0.0, ringPhase2 = 0.0, ringCadence = 0.0, shaperPhase = 0.0;
+    double htReadPos = 0.0, smLfoPhase = 0.0, shaperPhase = 0.0;
     float rvoxEnv = 0.0f, rvoxGateEnv = 1.0f, crushHold[2] = { 0.0f, 0.0f };
     std::array<float, SimpleFFT512::N> scopeL, scopeR;
     std::atomic<int> scopeWriteIdx { 0 };
@@ -817,7 +1026,7 @@ private:
 };
 
 // ==============================================================================
-// InstaMix: 25 Unique ASCII Art Reels & Photos (Max 75 Scrolls = 100% Mixed)
+// Upgraded InstaMix: 25 Neon ASCII Art Reels & Photos (0..100 Scrolls = Max Mixed)
 // ==============================================================================
 class InstaMixComponent : public juce::Component
 {
@@ -857,7 +1066,6 @@ public:
     void paint(juce::Graphics& g) override
     {
         const int scroll = static_cast<int>(std::round(proc.apvts.getRawParameterValue("insta_scroll")->load()));
-        const float pct = (scroll / 75.0f) * 100.0f;
         const int cardIdx = scroll % 25;
 
         static const char* handles[25] = {
@@ -869,7 +1077,7 @@ public:
         };
         static const char* captions[25] = {
             "John Pork is calling... do you answer?", "POV: 4 Soundgoodizers on the master bus",
-            "When the 808 shakes the whole dorm", "Me: one quick EQ tweak (4 hours later)",
+            "When the 808 shakes the whole room", "Me: one quick EQ tweak (4 hours later)",
             "Redlining = Headlining (certified)", "Playing FlappyPork instead of mixing",
             "That hi-hat roll that saves the beat", "Scrolling reels while the loop plays 400x",
             "Is this muddy or just 'vintage warmth'?", "Exporting Final_Mix_v12_REAL.wav",
@@ -880,273 +1088,95 @@ public:
             "Muted the snare by accident -> fire", "Adding saturation until it screams",
             "Doomscrolling literally mixing my track", "Zero music theory, 100% vibes",
             "When the sidechain pump hits just right", "Who needs sleep at 140 BPM?",
-            "MAX MIXED! Certified Soundgoodized!"
+            "100/100 MAX MIXED! Certified Soundgoodized!"
         };
-
         static const char* asciiArt[25] = {
-            // 0: John Pork Calling
-            "       _.-''''-._       \n"
-            "     .'  _    _  '.     \n"
-            "    /   (o)  (o)   \\    \n"
-            "   |    .------.    |   \n"
-            "   |   (  o  o  )   |   \n"
-            "    \\   '------'   /    \n"
-            "     '.__________. '    \n"
-            "   [ JOHN PORK CALLING ]\n"
-            "   ( ANSWER )  ( DECL )",
-            // 1: Soundgoodizer Knob
-            "      .----------.      \n"
-            "    .'   _.._     '.    \n"
-            "   /   .'    '.     \\   \n"
-            "  |   |   /    |     |  \n"
-            "  |   |  *     |     |  \n"
-            "   \\   '.____.'     /   \n"
-            "    '.  [A B C D] .'    \n"
-            "      '----------'      \n"
-            "    SOUNDGOODIZER 100%  ",
-            // 2: 808 Sub Speaker
-            "  +------------------+  \n"
-            "  |   .----------.   |  \n"
-            "  |  /   .----.   \\  |  \n"
-            "  | |   | (()) |   | |  \n"
-            "  |  \\   '----'   /  |  \n"
-            "  |   '----------'   |  \n"
-            "  |  (( BOOM 808 ))  |  \n"
-            "  +------------------+  ",
-            // 3: Parametric EQ
-            "  +--------------------+ \n"
-            "  |       .-.          | \n"
-            "  |     .'   '.   .-.  | \n"
-            "  |----'-------'-'---'-| \n"
-            "  |  (1)  (2)  (3) (4) | \n"
-            "  |  20Hz   1kHz  20k  | \n"
-            "  +--------------------+ \n"
-            "   'JUST ONE EQ TWEAK'  ",
-            // 4: Redlining Mixer
-            "   CH1   CH2   CH3  MST \n"
-            "   [#]   [#]   [!]  [!] \n"
-            "   [#]   [#]   [#]  [!] \n"
-            "   [#]   [=]   [#]  [#] \n"
-            "   [=]   [=]   [#]  [#] \n"
-            "   ===   ===   ===  === \n"
-            "   +6dB CLIPPING = WARM ",
-            // 5: FlappyPork
-            "      |  |              \n"
-            "      |__|      _       \n"
-            "               (o)>     \n"
-            "      ____    (   )     \n"
-            "      |  |     '-'      \n"
-            "      |  |              \n"
-            "  ~~~~~~~~~~~~~~~~~~~~  \n"
-            "   SCORE: 99  FLAPPY    ",
-            // 6: Hi-Hat Roll
-            "  STEP SEQUENCER 140BPM \n"
-            "  KICK : [X]...[X]..... \n"
-            "  SNARE: ....[X]...[X]. \n"
-            "  HIHAT: [X][X][X][X][X]\n"
-            "         tttttttttttttt \n"
-            "  808  : [X]..[X]..[X]. \n"
-            "  ====================== ",
-            // 7: Doomscrolling Phone
-            "      .----------.      \n"
-            "      | [======] |      \n"
-            "      |  REEL #7 |      \n"
-            "      |  <3 99k  |      \n"
-            "      |  ^^^^^^  |      \n"
-            "      |  SWIPE!  |      \n"
-            "      |   (__)   |      \n"
-            "      '----------'      ",
-            // 8: Vintage Cassette
-            "  +------------------+  \n"
-            "  | [====]    [====] |  \n"
-            "  |  (O) ------ (O)  |  \n"
-            "  |  LO-FI TAPE 90   |  \n"
-            "  |   /----------\\   |  \n"
-            "  |  /  o      o  \\  |  \n"
-            "  +------------------+  ",
-            // 9: Final_v12.wav
-            "   __________________   \n"
-            "  |  EXPORTING WAV   |  \n"
-            "  | [############..] |  \n"
-            "  |  Final_v12_REAL  |  \n"
-            "  |  _FINAL_2.wav    |  \n"
-            "  |__________________|  \n"
-            "      CPU: 99.8%        ",
-            // 10: HalfTime Clock
-            "       .--------.       \n"
-            "     .'    12    '.     \n"
-            "    /       |      \\    \n"
-            "   |   9    +--- 3  |   \n"
-            "    \\              /    \n"
-            "     '.    6     .'     \n"
-            "       '--------'       \n"
-            "    HALFTIME  0.5x      ",
-            // 11: Supermassive Galaxy
-            "        .  *  .         \n"
-            "     *  .-'''-.  *      \n"
-            "    ---(  (O)  )---     \n"
-            "     *  '-...-'  *      \n"
-            "        '  *  '         \n"
-            "   VALHALLA CLOUD 100%  \n"
-            "   INF DECAY ENGAGED    ",
-            // 12: Plugin Hoarder
-            "   [EQ] [COMP] [SAT]    \n"
-            "   [REV] [DLY] [LIM]    \n"
-            "   [OTT] [OTT] [OTT]    \n"
-            "   [BIT] [SHP] [VOX]    \n"
-            "   TOTAL PLUGINS: 412   \n"
-            "   FINISHED SONGS: 0    ",
-            // 13: Jet Engine Laptop
-            "     ______________     \n"
-            "    |  FL STUDIO   |    \n"
-            "    |  UNDERRUNS!  |    \n"
-            "    |______________|    \n"
-            "   /::::::::::::::::\\   \n"
-            "  /__________________\\  \n"
-            "  >>> FAN: 9000 RPM <<< ",
-            // 14: Client Feedback
-            "  +------------------+  \n"
-            "  | CLIENT MESSAGE:  |  \n"
-            "  | 'Can you make it |  \n"
-            "  |  sound more blue |  \n"
-            "  |  and expensive?' |  \n"
-            "  +------------------+  \n"
-            "       PRODUCER: ???    ",
-            // 15: Car Test
-            "       ________         \n"
-            "     _/  |  |  \\_       \n"
-            "    |____|__|____|      \n"
-            "    (O)--------(O)      \n"
-            "   2006 HONDA CIVIC     \n"
-            "   OFFICIAL MIX TEST    ",
-            // 16: Studio Vocal Mic
-            "         .----.         \n"
-            "        /######\\        \n"
-            "       |########|       \n"
-            "        \\######/        \n"
-            "         '----'         \n"
-            "           ||           \n"
-            "         __||__         \n"
-            "      R-PORK VOCAL      ",
-            // 17: 3 AM Moon
-            "          _.._          \n"
-            "        .' .-'`   *     \n"
-            "       /  /    *        \n"
-            "      |  |        *     \n"
-            "       \\  \\   3:00 AM   \n"
-            "        '._'-._         \n"
-            "     BEATS HIT HARDER   ",
-            // 18: Drum Kit
-            "      ___      ___      \n"
-            "     (   )    (   )     \n"
-            "       |  .__.  |       \n"
-            "       | /    \\ |       \n"
-            "       || KICK ||       \n"
-            "       | \\____/ |       \n"
-            "    MUTED SNARE = FIRE  ",
-            // 19: DeepFry Flame
-            "           )            \n"
-            "          (  (          \n"
-            "        )  )  )         \n"
-            "       (  (  (          \n"
-            "      ) \\ ) / (         \n"
-            "     (   \\_/   )        \n"
-            "    DEEPFRY SATURATION  ",
-            // 20: Waveform
-            "       |       |        \n"
-            "     | | |   | | |      \n"
-            "   | | | | | | | | |    \n"
-            " --+-+-+-+-+-+-+-+-+--  \n"
-            "   | | | | | | | | |    \n"
-            "     | | |   | | |      \n"
-            "   DOOMSCROLL MIXING    ",
-            // 21: Piano Keys
-            "  +-------------------+ \n"
-            "  | |#| |#| | |#| |#| | \n"
-            "  | |#| |#| | |#| |#| | \n"
-            "  |  |   |   |  |  |  | \n"
-            "  |__|___|___|__|__|__| \n"
-            "   C MINOR ALL DAY      ",
-            // 22: Sidechain Curve
-            "  +-------------------+ \n"
-            "  |      /|     /|    | \n"
-            "  |     / |    / |    | \n"
-            "  |   _/  |  _/  |    | \n"
-            "  | _/    |_/    |    | \n"
-            "  +-------------------+ \n"
-            "   BEATBENDER PUMP      ",
-            // 23: Coffee Mug
-            "       (  (  )          \n"
-            "      +--------+        \n"
-            "      | 140BPM |)       \n"
-            "      | COFFEE |)       \n"
-            "      +--------+        \n"
-            "    NO SLEEP ALLOWED    ",
-            // 24: Grammy Trophy
-            "         .---.          \n"
-            "        /     \\         \n"
-            "       | (MAX) |        \n"
-            "        \\     /         \n"
-            "         '---'          \n"
-            "          |||           \n"
-            "       =========        \n"
-            "   75/75 MAX MIXED!!    "
+            "       _.-''''-._       \n     .'  _    _  '.     \n    /   (o)  (o)   \\    \n   |    .------.    |   \n   |   (  o  o  )   |   \n    \\   '------'   /    \n     '.__________. '    \n   [ JOHN PORK CALLING ]\n   ( ANSWER )  ( DECL )",
+            "      .----------.      \n    .'   _.._     '.    \n   /   .'    '.     \\   \n  |   |   /    |     |  \n  |   |  *     |     |  \n   \\   '.____.'     /   \n    '.  [A B C D] .'    \n      '----------'      \n    SOUNDGOODIZER 100%  ",
+            "  +------------------+  \n  |   .----------.   |  \n  |  /   .----.   \\  |  \n  | |   | (()) |   | |  \n  |  \\   '----'   /  |  \n  |   '----------'   |  \n  |  (( BOOM 808 ))  |  \n  +------------------+  ",
+            "  +--------------------+ \n  |       .-.          | \n  |     .'   '.   .-.  | \n  |----'-------'-'---'-| \n  |  (1)  (2)  (3) (4) | \n  |  20Hz   1kHz  20k  | \n  +--------------------+ \n   'JUST ONE EQ TWEAK'  ",
+            "   CH1   CH2   CH3  MST \n   [#]   [#]   [!]  [!] \n   [#]   [#]   [#]  [!] \n   [#]   [=]   [#]  [#] \n   [=]   [=]   [#]  [#] \n   ===   ===   ===  === \n   +6dB CLIPPING = WARM ",
+            "      |  |              \n      |__|      _       \n               (o)>     \n      ____    (   )     \n      |  |     '-'      \n      |  |              \n  ~~~~~~~~~~~~~~~~~~~~  \n   SCORE: 99  FLAPPY    ",
+            "  STEP SEQUENCER 140BPM \n  KICK : [X]...[X]..... \n  SNARE: ....[X]...[X]. \n  HIHAT: [X][X][X][X][X]\n         tttttttttttttt \n  808  : [X]..[X]..[X]. \n  ====================== ",
+            "      .----------.      \n      | [======] |      \n      |  REEL #7 |      \n      |  <3 99k  |      \n      |  ^^^^^^  |      \n      |  SWIPE!  |      \n      |   (__)   |      \n      '----------'      ",
+            "  +------------------+  \n  | [====]    [====] |  \n  |  (O) ------ (O)  |  \n  |  LO-FI TAPE 90   |  \n  |   /----------\\   |  \n  |  /  o      o  \\  |  \n  +------------------+  ",
+            "   __________________   \n  |  EXPORTING WAV   |  \n  | [############..] |  \n  |  Final_v12_REAL  |  \n  |  _FINAL_2.wav    |  \n  |__________________|  \n      CPU: 99.8%        ",
+            "       .--------.       \n     .'    12    '.     \n    /       |      \\    \n   |   9    +--- 3  |   \n    \\              /    \n     '.    6     .'     \n       '--------'       \n    HALFTIME  0.5x      ",
+            "        .  *  .         \n     *  .-'''-.  *      \n    ---(  (O)  )---     \n     *  '-...-'  *      \n        '  *  '         \n   VALHALLA CLOUD 100%  \n   INF DECAY ENGAGED    ",
+            "   [EQ] [COMP] [SAT]    \n   [REV] [DLY] [LIM]    \n   [OTT] [OTT] [OTT]    \n   [BIT] [SHP] [VOX]    \n   TOTAL PLUGINS: 412   \n   FINISHED SONGS: 0    ",
+            "     ______________     \n    |  FL STUDIO   |    \n    |  UNDERRUNS!  |    \n    |______________|    \n   /::::::::::::::::\\   \n  /__________________\\  \n  >>> FAN: 9000 RPM <<< ",
+            "  +------------------+  \n  | CLIENT MESSAGE:  |  \n  | 'Can you make it |  \n  |  sound more blue |  \n  |  and expensive?' |  \n  +------------------+  \n       PRODUCER: ???    ",
+            "       ________         \n     _/  |  |  \\_       \n    |____|__|____|      \n    (O)--------(O)      \n   2006 HONDA CIVIC     \n   OFFICIAL MIX TEST    ",
+            "         .----.         \n        /######\\        \n       |########|       \n        \\######/        \n         '----'         \n           ||           \n         __||__         \n      R-PORK VOCAL      ",
+            "          _.._          \n        .' .-'`   *     \n       /  /    *        \n      |  |        *     \n       \\  \\   3:00 AM   \n        '._'-._         \n     BEATS HIT HARDER   ",
+            "      ___      ___      \n     (   )    (   )     \n       |  .__.  |       \n       | /    \\ |       \n       || KICK ||       \n       | \\____/ |       \n    MUTED SNARE = FIRE  ",
+            "           )            \n          (  (          \n        )  )  )         \n       (  (  (          \n      ) \\ ) / (         \n     (   \\_/   )        \n    DEEPFRY SATURATION  ",
+            "       |       |        \n     | | |   | | |      \n   | | | | | | | | |    \n --+-+-+-+-+-+-+-+-+--  \n   | | | | | | | | |    \n     | | |   | | |      \n   DOOMSCROLL MIXING    ",
+            "  +-------------------+ \n  | |#| |#| | |#| |#| | \n  | |#| |#| | |#| |#| | \n  |  |   |   |  |  |  | \n  |__|___|___|__|__|__| \n   C MINOR ALL DAY      ",
+            "  +-------------------+ \n  |      /|     /|    | \n  |     / |    / |    | \n  |   _/  |  _/  |    | \n  | _/    |_/    |    | \n  +-------------------+ \n   BEATBENDER PUMP      ",
+            "       (  (  )          \n      +--------+        \n      | 140BPM |)       \n      | COFFEE |)       \n      +--------+        \n    NO SLEEP ALLOWED    ",
+            "         .---.          \n        /     \\         \n       | (MAX) |        \n        \\     /         \n         '---'          \n          |||           \n       =========        \n   100/100 MAX MIXED!!  "
         };
 
         auto b = getLocalBounds().toFloat();
         g.setColour(juce::Colour(0xff0b0d14)); g.fillRoundedRectangle(b, 16.0f);
 
-        // Progress Bar
+        // 0..100 Soundgoodizer Progress Bar
         auto bar = juce::Rectangle<float>(14.0f, 12.0f, b.getWidth() - 28.0f, 22.0f);
         g.setColour(juce::Colour(0xff1e293b)); g.fillRoundedRectangle(bar, 8.0f);
         g.setGradientFill(juce::ColourGradient(juce::Colour(0xfff58529), bar.getTopLeft(), juce::Colour(0xffdd2a7b), bar.getTopRight(), false));
-        g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * (scroll / 75.0f)), 8.0f);
-        g.setColour(juce::Colours::white);
-        g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
-        g.drawText("DOOMSCROLL: " + juce::String(scroll) + "/75  |  MIXED: " + juce::String(static_cast<int>(pct)) + "%",
+        g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * (scroll / 100.0f)), 8.0f);
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
+        g.drawText("DOOMSCROLL: " + juce::String(scroll) + "/100  |  MIXED: " + juce::String(scroll) + "%",
                    bar.toNearestInt(), juce::Justification::centred);
 
-        // Post Header
-        auto accent = juce::Colour::fromHSV(cardIdx / 25.0f, 0.78f, 0.95f, 1.0f);
-        g.setColour(accent);
-        g.fillEllipse(16.0f, 44.0f, 24.0f, 24.0f);
-        g.setColour(juce::Colours::white);
-        g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+        auto accent = juce::Colour::fromHSV(cardIdx / 25.0f, 0.82f, 0.96f, 1.0f);
+        auto bg1 = accent.withMultipliedBrightness(0.22f);
+        auto bg2 = juce::Colour::fromHSV(std::fmod(cardIdx / 25.0f + 0.18f, 1.0f), 0.8f, 0.14f, 1.0f);
+
+        // Verified Profile Header
+        g.setColour(accent); g.fillEllipse(16.0f, 44.0f, 24.0f, 24.0f);
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
         g.drawText(handles[cardIdx], 48, 46, 220, 20, juce::Justification::left);
 
-        // ASCII Art CRT Media Box
+        // Upgraded Neon Gradient + CRT ASCII Art Frame
         auto media = juce::Rectangle<float>(14.0f, 76.0f, b.getWidth() - 28.0f, 260.0f);
-        g.setColour(juce::Colour(0xff06080d));
-        g.fillRoundedRectangle(media, 12.0f);
-        g.setColour(accent.withAlpha(0.35f));
-        g.drawRoundedRectangle(media, 12.0f, 1.4f);
+        g.setGradientFill(juce::ColourGradient(bg1, media.getTopLeft(), bg2, media.getBottomRight(), false));
+        g.fillRoundedRectangle(media, 14.0f);
 
-        // Subtle CRT scanlines
-        g.setColour(juce::Colours::white.withAlpha(0.03f));
+        // Subtle radial glow behind ASCII art
+        g.setGradientFill(juce::ColourGradient(accent.withAlpha(0.18f), media.getCentre(),
+                                               juce::Colours::transparentBlack, media.getTopLeft(), true));
+        g.fillRoundedRectangle(media, 14.0f);
+
+        g.setColour(accent.withAlpha(0.55f)); g.drawRoundedRectangle(media, 14.0f, 1.6f);
+
+        // CRT scanlines
+        g.setColour(juce::Colours::black.withAlpha(0.16f));
         for (float sy = media.getY() + 4.0f; sy < media.getBottom(); sy += 4.0f)
             g.drawHorizontalLine(static_cast<int>(sy), media.getX() + 2.0f, media.getRight() - 2.0f);
 
-        // Render Monospace ASCII Art
-        g.setColour(accent.brighter(0.35f));
+        // Drop shadow + Glowing Monospace ASCII Art
         g.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 12.5f, juce::Font::bold));
+        g.setColour(juce::Colours::black.withAlpha(0.65f));
+        g.drawMultiLineText(asciiArt[cardIdx], static_cast<int>(media.getX() + 36), static_cast<int>(media.getY() + 46),
+                            static_cast<int>(media.getWidth() - 40), juce::Justification::left);
+        g.setColour(accent.brighter(0.45f));
         g.drawMultiLineText(asciiArt[cardIdx], static_cast<int>(media.getX() + 34), static_cast<int>(media.getY() + 44),
                             static_cast<int>(media.getWidth() - 40), juce::Justification::left);
 
         // Reel / Photo badge
         g.setColour(juce::Colours::black.withAlpha(0.75f));
         g.fillRoundedRectangle(media.getRight() - 74.0f, media.getY() + 8.0f, 64.0f, 20.0f, 7.0f);
-        g.setColour(juce::Colours::white);
-        g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
         g.drawText((cardIdx % 2 == 0) ? "REEL" : "PHOTO", static_cast<int>(media.getRight() - 74),
                    static_cast<int>(media.getY() + 8), 64, 20, juce::Justification::centred);
 
         // Likes & Caption
-        g.setColour(juce::Colour(0xfff43f5e));
-        g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
+        g.setColour(juce::Colour(0xfff43f5e)); g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
         g.drawText("Likes: " + juce::String(1420 + cardIdx * 513 + scroll * 23) + "  |  Scroll or Swipe",
                    16, 346, getWidth() - 32, 20, juce::Justification::left);
-        g.setColour(juce::Colours::white);
-        g.setFont(juce::FontOptions(13.0f));
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f));
         g.drawFittedText(captions[cardIdx], 16, 370, getWidth() - 32, 46, juce::Justification::topLeft, 3);
     }
 
@@ -1154,7 +1184,7 @@ private:
     void advanceScroll(int delta)
     {
         const int cur = static_cast<int>(std::round(proc.apvts.getRawParameterValue("insta_scroll")->load()));
-        setScroll(juce::jlimit(0, 75, cur + delta));
+        setScroll(juce::jlimit(0, 100, cur + delta));
     }
     void setScroll(int val)
     {
@@ -1162,19 +1192,155 @@ private:
             p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(val)));
         repaint();
     }
-
-    PhoneVerbAudioProcessor& proc;
-    juce::TextButton nextBtn, resetBtn;
-    float dragStartY = 0.0f;
+    PhoneVerbAudioProcessor& proc; juce::TextButton nextBtn, resetBtn; float dragStartY = 0.0f;
 };
 
 // ==============================================================================
-// 15 Bespoke Vector iPhone Squircle App Icons
+// Second Game: PorkSnake (Neon Arcade Snake with On-Screen D-Pad & Keyboard)
+// ==============================================================================
+class PorkSnakeGame : public juce::Component
+{
+public:
+    explicit PorkSnakeGame(PhoneVerbAudioProcessor& p) : proc(p)
+    {
+        setWantsKeyboardFocus(true);
+        auto setupDir = [this](juce::TextButton& b, const juce::String& txt, int dx, int dy)
+        {
+            b.setButtonText(txt);
+            b.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1e293b));
+            b.onClick = [this, dx, dy] { setDirection(dx, dy); };
+            addAndMakeVisible(b);
+        };
+        setupDir(upBtn, "UP", 0, -1);
+        setupDir(downBtn, "DOWN", 0, 1);
+        setupDir(leftBtn, "LEFT", -1, 0);
+        setupDir(rightBtn, "RIGHT", 1, 0);
+        resetGame();
+    }
+
+    void resetGame()
+    {
+        snake.clear();
+        snake.push_back({ 7, 7 }); snake.push_back({ 6, 7 }); snake.push_back({ 5, 7 });
+        dirX = 1; dirY = 0; nextDirX = 1; nextDirY = 0;
+        score = 0; gameOver = false; tickDiv = 0;
+        spawnFood();
+    }
+
+    void setDirection(int dx, int dy)
+    {
+        if (gameOver) { resetGame(); return; }
+        if (dx != -dirX || dy != -dirY) { nextDirX = dx; nextDirY = dy; }
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        if (key == juce::KeyPress::upKey || key.getTextCharacter() == 'w') { setDirection(0, -1); return true; }
+        if (key == juce::KeyPress::downKey || key.getTextCharacter() == 's') { setDirection(0, 1); return true; }
+        if (key == juce::KeyPress::leftKey || key.getTextCharacter() == 'a') { setDirection(-1, 0); return true; }
+        if (key == juce::KeyPress::rightKey || key.getTextCharacter() == 'd') { setDirection(1, 0); return true; }
+        return false;
+    }
+
+    void tick()
+    {
+        if (gameOver) return;
+        if (++tickDiv < 4) return;
+        tickDiv = 0;
+
+        dirX = nextDirX; dirY = nextDirY;
+        auto head = snake.front();
+        head.x += dirX; head.y += dirY;
+
+        if (head.x < 0 || head.x >= cols || head.y < 0 || head.y >= rows)
+        {
+            gameOver = true; proc.phoneSfx.trigger(PhoneSfxSynth::FlappyCrash); repaint(); return;
+        }
+        for (const auto& seg : snake)
+            if (seg.x == head.x && seg.y == head.y)
+            {
+                gameOver = true; proc.phoneSfx.trigger(PhoneSfxSynth::FlappyCrash); repaint(); return;
+            }
+
+        snake.push_front(head);
+        if (head.x == food.x && head.y == food.y)
+        {
+            if (++score > highScore) highScore = score;
+            proc.phoneSfx.trigger(PhoneSfxSynth::FlappyScore);
+            spawnFood();
+        }
+        else snake.pop_back();
+        repaint();
+    }
+
+    void resized() override
+    {
+        const int cy = getHeight() - 78, cx = getWidth() / 2;
+        upBtn.setBounds(cx - 38, cy - 38, 76, 34);
+        downBtn.setBounds(cx - 38, cy + 40, 76, 34);
+        leftBtn.setBounds(cx - 118, cy + 2, 76, 34);
+        rightBtn.setBounds(cx + 42, cy + 2, 76, 34);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        auto board = juce::Rectangle<float>(6.0f, 34.0f, getWidth() - 12.0f, getHeight() - 160.0f);
+        g.setColour(juce::Colour(0xff070a12)); g.fillRoundedRectangle(board, 14.0f);
+        g.setColour(juce::Colour(0xff2a3245)); g.drawRoundedRectangle(board, 14.0f, 1.2f);
+
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+        g.drawText("SCORE: " + juce::String(score) + "   |   BEST: " + juce::String(highScore), 0, 4, getWidth(), 24, juce::Justification::centred);
+
+        const float cw = board.getWidth() / cols, ch = board.getHeight() / rows;
+        // Grid lines
+        g.setColour(juce::Colours::white.withAlpha(0.04f));
+        for (int i = 1; i < cols; ++i) g.drawVerticalLine(static_cast<int>(board.getX() + i * cw), board.getY(), board.getBottom());
+        for (int j = 1; j < rows; ++j) g.drawHorizontalLine(static_cast<int>(board.getY() + j * ch), board.getX(), board.getRight());
+
+        // Food (Glowing Apple)
+        g.setColour(juce::Colour(0xfff43f5e));
+        g.fillEllipse(board.getX() + food.x * cw + 3.0f, board.getY() + food.y * ch + 3.0f, cw - 6.0f, ch - 6.0f);
+
+        // Snake Body
+        for (size_t i = 0; i < snake.size(); ++i)
+        {
+            const bool isHead = (i == 0);
+            g.setColour(isHead ? juce::Colour(0xff4ade80) : juce::Colour(0xff16a34a));
+            g.fillRoundedRectangle(board.getX() + snake[i].x * cw + 2.0f, board.getY() + snake[i].y * ch + 2.0f, cw - 4.0f, ch - 4.0f, 4.0f);
+        }
+
+        if (gameOver)
+        {
+            g.setColour(juce::Colours::black.withAlpha(0.65f));
+            g.fillRoundedRectangle(board.reduced(35, 110), 12.0f);
+            g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
+            g.drawText("GAME OVER\nTap any button to Retry", board.reduced(35, 110).toNearestInt(), juce::Justification::centred);
+        }
+    }
+
+private:
+    void spawnFood()
+    {
+        auto& rng = juce::Random::getSystemRandom();
+        food = { rng.nextInt(cols), rng.nextInt(rows) };
+    }
+
+    PhoneVerbAudioProcessor& proc;
+    static constexpr int cols = 14, rows = 16;
+    std::deque<juce::Point<int>> snake;
+    juce::Point<int> food { 10, 8 };
+    int dirX = 1, dirY = 0, nextDirX = 1, nextDirY = 0, score = 0, highScore = 0, tickDiv = 0;
+    bool gameOver = false;
+    juce::TextButton upBtn, downBtn, leftBtn, rightBtn;
+};
+
+// ==============================================================================
+// 16 Layered Vector iPhone App Icons
 // ==============================================================================
 class AppIconButton : public juce::Button
 {
 public:
-    enum IconType { Phone, Insta, EQ, Shaper, RVox, Ozone, Half, Super, Sat, Bit, Delay, Candy, Presets, Settings, Flappy };
+    enum IconType { Phone, Insta, EQ, Shaper, RVox, Ozone, Half, Super, Sat, Bit, Delay, Candy, Presets, Settings, Flappy, Snake };
 
     AppIconButton(const juce::String& label, IconType type, juce::Colour c1, juce::Colour c2)
         : juce::Button(label), iconType(type), col1(c1), col2(c2) {}
@@ -1187,98 +1353,109 @@ public:
         auto iconBox = area.removeFromTop(area.getWidth()).reduced(5.0f);
         if (down) iconBox = iconBox.reduced(2.0f);
 
-        // Drop shadow
-        g.setColour(juce::Colours::black.withAlpha(0.35f));
-        g.fillRoundedRectangle(iconBox.translated(0.0f, 3.0f), 14.0f);
-
-        // Squircle Gradient
+        g.setColour(juce::Colours::black.withAlpha(0.45f));
+        g.fillRoundedRectangle(iconBox.translated(0.0f, 4.0f), 15.0f);
         g.setGradientFill(juce::ColourGradient(col1, iconBox.getTopLeft(), col2, iconBox.getBottomRight(), false));
-        g.fillRoundedRectangle(iconBox, 14.0f);
+        g.fillRoundedRectangle(iconBox, 15.0f);
+        g.setColour(juce::Colours::white.withAlpha(hover ? 0.25f : 0.14f));
+        g.fillRoundedRectangle(iconBox.withHeight(iconBox.getHeight() * 0.46f), 15.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.22f));
+        g.drawRoundedRectangle(iconBox, 15.0f, 1.0f);
 
-        // Glossy top-half reflection
-        g.setColour(juce::Colours::white.withAlpha(hover ? 0.22f : 0.12f));
-        g.fillRoundedRectangle(iconBox.removeFromTop(iconBox.getHeight() * 0.45f), 14.0f);
-        iconBox = getLocalBounds().toFloat().removeFromTop(getWidth()).reduced(5.0f);
-        if (down) iconBox = iconBox.reduced(2.0f);
-
-        // Custom Vector Glyph
-        g.setColour(juce::Colours::white);
-        auto c = iconBox.reduced(13.0f);
-        switch (iconType)
+        auto drawGlyph = [&](juce::Rectangle<float> c, juce::Colour fg)
         {
-            case Phone:
-                g.fillRoundedRectangle(c.getCentreX() - 8, c.getY() + 1, 16, c.getHeight() - 2, 5.0f);
-                g.setColour(col2); g.fillEllipse(c.getCentreX() - 2.5f, c.getBottom() - 7, 5, 5); break;
-            case Insta:
-                g.drawRoundedRectangle(c.reduced(1), 7.0f, 2.5f);
-                g.drawEllipse(c.reduced(7.5f), 2.5f);
-                g.fillEllipse(c.getRight() - 8.5f, c.getY() + 4.5f, 3.5f, 3.5f); break;
-            case EQ:
+            g.setColour(fg);
+            switch (iconType)
             {
-                juce::Path p; p.startNewSubPath(c.getX(), c.getCentreY() + 4);
-                p.cubicTo(c.getX() + 9, c.getY() - 2, c.getRight() - 9, c.getBottom() + 2, c.getRight(), c.getCentreY() - 4);
-                g.strokePath(p, juce::PathStrokeType(2.8f));
-                g.fillEllipse(c.getCentreX() - 3.5f, c.getCentreY() - 3.5f, 7, 7); break;
-            }
-            case Shaper:
-            {
-                juce::Path p; p.startNewSubPath(c.getX(), c.getBottom());
-                p.lineTo(c.getCentreX(), c.getY() + 3); p.lineTo(c.getCentreX(), c.getBottom()); p.lineTo(c.getRight(), c.getY() + 3);
-                g.strokePath(p, juce::PathStrokeType(2.5f)); break;
-            }
-            case RVox:
-                g.fillRoundedRectangle(c.getCentreX() - 6, c.getY() + 1, 12, 17, 6.0f);
-                g.drawLine(c.getCentreX(), c.getY() + 18, c.getCentreX(), c.getBottom() - 1, 2.5f);
-                g.drawLine(c.getCentreX() - 7, c.getBottom() - 1, c.getCentreX() + 7, c.getBottom() - 1, 2.5f); break;
-            case Ozone:
-                g.drawEllipse(c.reduced(1), 2.2f);
-                g.drawEllipse(c.reduced(6, 1), 1.8f);
-                g.drawHorizontalLine(static_cast<int>(c.getCentreY()), c.getX() + 2, c.getRight() - 2); break;
-            case Half:
-                g.drawEllipse(c.reduced(1), 2.4f);
-                g.drawLine(c.getCentreX(), c.getCentreY(), c.getCentreX(), c.getY() + 6, 2.4f);
-                g.drawLine(c.getCentreX(), c.getCentreY(), c.getRight() - 6, c.getCentreY(), 2.4f); break;
-            case Super:
-                g.fillEllipse(c.reduced(7));
-                g.drawEllipse(c.getX() - 2, c.getCentreY() - 5, c.getWidth() + 4, 10, 2.2f); break;
-            case Sat:
-            {
-                juce::Path fl; fl.startNewSubPath(c.getCentreX(), c.getY());
-                fl.quadraticTo(c.getRight(), c.getCentreY(), c.getCentreX(), c.getBottom());
-                fl.quadraticTo(c.getX(), c.getCentreY(), c.getCentreX(), c.getY());
-                g.fillPath(fl); break;
-            }
-            case Bit:
-                for (int r = 0; r < 3; ++r)
-                    for (int col = 0; col < 3; ++col)
-                        if ((r + col) % 2 == 0) g.fillRect(c.getX() + col * 9.0f, c.getY() + r * 9.0f, 7.5f, 7.5f);
-                break;
-            case Delay:
-                g.drawEllipse(c.reduced(1), 2.2f); g.drawEllipse(c.reduced(6.5f), 1.8f);
-                g.fillEllipse(c.getCentreX() - 2.5f, c.getCentreY() - 2.5f, 5, 5); break;
-            case Candy:
-            {
-                juce::Path w; w.startNewSubPath(c.getX(), c.getCentreY());
-                w.cubicTo(c.getX() + c.getWidth() * 0.33f, c.getY(), c.getX() + c.getWidth() * 0.66f, c.getBottom(), c.getRight(), c.getCentreY());
-                g.strokePath(w, juce::PathStrokeType(2.8f)); break;
-            }
-            case Presets:
-                g.fillEllipse(c.getX() + 1, c.getCentreY() - 4, 13, 13);
-                g.fillEllipse(c.getCentreX() - 5, c.getY() + 4, 14, 14);
-                g.fillEllipse(c.getRight() - 13, c.getCentreY() - 3, 12, 12);
-                g.fillRect(c.getX() + 6, c.getCentreY() + 1, c.getWidth() - 12, 8.0f); break;
-            case Settings:
-                g.drawEllipse(c.reduced(5), 4.0f); g.fillEllipse(c.getCentreX() - 3.5f, c.getCentreY() - 3.5f, 7, 7);
-                for (int k = 0; k < 6; ++k)
+                case Phone:
                 {
-                    float a = k * 1.0472f;
-                    g.fillEllipse(c.getCentreX() + std::cos(a) * 11.5f - 2.2f, c.getCentreY() + std::sin(a) * 11.5f - 2.2f, 4.4f, 4.4f);
-                } break;
-            case Flappy:
-                g.fillEllipse(c.reduced(3));
-                g.setColour(juce::Colour(0xff111827)); g.fillEllipse(c.getCentreX() + 3, c.getCentreY() - 4, 4.5f, 4.5f);
-                g.setColour(juce::Colour(0xfff97316)); g.fillRoundedRectangle(c.getRight() - 5, c.getCentreY(), 7, 4.5f, 2.0f); break;
-        }
+                    juce::Path hs;
+                    hs.addRoundedRectangle(-13.0f, -4.0f, 26.0f, 8.0f, 4.0f);
+                    hs.addRoundedRectangle(-13.0f, 0.0f, 7.5f, 8.5f, 3.0f);
+                    hs.addRoundedRectangle(5.5f, 0.0f, 7.5f, 8.5f, 3.0f);
+                    hs.applyTransform(juce::AffineTransform::rotation(-0.65f).translated(c.getCentreX(), c.getCentreY()));
+                    g.fillPath(hs); break;
+                }
+                case Insta:
+                    g.drawRoundedRectangle(c.reduced(1), 8.0f, 2.8f); g.drawEllipse(c.reduced(8.0f), 2.8f);
+                    g.fillEllipse(c.getRight() - 9.0f, c.getY() + 4.5f, 4.0f, 4.0f); break;
+                case EQ:
+                {
+                    juce::Path p; p.startNewSubPath(c.getX(), c.getCentreY() + 6);
+                    p.cubicTo(c.getX() + 10, c.getY() - 3, c.getRight() - 10, c.getBottom() + 3, c.getRight(), c.getCentreY() - 5);
+                    g.strokePath(p, juce::PathStrokeType(3.0f));
+                    g.fillEllipse(c.getX() + 7, c.getCentreY() - 6, 6, 6); g.fillEllipse(c.getRight() - 13, c.getCentreY() + 1, 6, 6); break;
+                }
+                case Shaper:
+                {
+                    juce::Path p; p.startNewSubPath(c.getX(), c.getBottom());
+                    p.quadraticTo(c.getX() + 6, c.getY() + 4, c.getCentreX(), c.getY() + 4); p.lineTo(c.getCentreX(), c.getBottom());
+                    p.quadraticTo(c.getCentreX() + 6, c.getY() + 4, c.getRight(), c.getY() + 4);
+                    g.strokePath(p, juce::PathStrokeType(2.8f)); break;
+                }
+                case RVox:
+                    g.fillRoundedRectangle(c.getCentreX() - 6.5f, c.getY(), 13, 18, 6.5f);
+                    g.drawArc(c.getCentreX() - 10, c.getY() + 6, 20, 16, 1.57f, 4.71f, 2.4f);
+                    g.drawLine(c.getCentreX(), c.getY() + 22, c.getCentreX(), c.getBottom(), 2.5f);
+                    g.drawLine(c.getCentreX() - 7, c.getBottom(), c.getCentreX() + 7, c.getBottom(), 2.5f); break;
+                case Ozone:
+                    g.drawEllipse(c.reduced(1), 2.5f); g.drawEllipse(c.reduced(7, 1), 2.0f);
+                    g.drawHorizontalLine(static_cast<int>(c.getCentreY()), c.getX() + 1, c.getRight() - 1);
+                    g.fillEllipse(c.getCentreX() - 3, c.getCentreY() - 3, 6, 6); break;
+                case Half:
+                    g.drawEllipse(c.reduced(1), 2.8f);
+                    g.drawLine(c.getCentreX(), c.getCentreY(), c.getCentreX(), c.getY() + 6, 2.8f);
+                    g.drawLine(c.getCentreX(), c.getCentreY(), c.getRight() - 6, c.getCentreY() + 4, 2.8f); break;
+                case Super:
+                    g.fillEllipse(c.reduced(8)); g.drawEllipse(c.getX() - 3, c.getCentreY() - 6, c.getWidth() + 6, 12, 2.4f);
+                    g.fillEllipse(c.getRight() - 5, c.getY() + 3, 4, 4); break;
+                case Sat:
+                {
+                    juce::Path fl; fl.startNewSubPath(c.getCentreX(), c.getY());
+                    fl.cubicTo(c.getRight() + 2, c.getCentreY() + 4, c.getCentreX() + 6, c.getBottom(), c.getCentreX(), c.getBottom());
+                    fl.cubicTo(c.getCentreX() - 6, c.getBottom(), c.getX() - 2, c.getCentreY() + 4, c.getCentreX(), c.getY());
+                    g.fillPath(fl); break;
+                }
+                case Bit:
+                    for (int r = 0; r < 3; ++r)
+                        for (int col = 0; col < 3; ++col)
+                            if ((r + col) % 2 == 0) g.fillRoundedRectangle(c.getX() + col * 9.5f, c.getY() + r * 9.5f, 8.0f, 8.0f, 2.0f);
+                    break;
+                case Delay:
+                    g.drawEllipse(c.reduced(1), 2.4f); g.drawEllipse(c.reduced(6.5f), 2.0f);
+                    g.fillEllipse(c.getCentreX() - 3.0f, c.getCentreY() - 3.0f, 6, 6); break;
+                case Candy:
+                {
+                    juce::Path w; w.startNewSubPath(c.getX(), c.getCentreY());
+                    w.cubicTo(c.getX() + c.getWidth() * 0.3f, c.getY() - 2, c.getX() + c.getWidth() * 0.7f, c.getBottom() + 2, c.getRight(), c.getCentreY());
+                    g.strokePath(w, juce::PathStrokeType(3.0f)); break;
+                }
+                case Presets:
+                    g.fillEllipse(c.getX(), c.getCentreY() - 4, 14, 14); g.fillEllipse(c.getCentreX() - 6, c.getY() + 3, 15, 15);
+                    g.fillEllipse(c.getRight() - 14, c.getCentreY() - 3, 13, 13); g.fillRect(c.getX() + 6, c.getCentreY() + 1, c.getWidth() - 12, 9.0f); break;
+                case Settings:
+                    g.drawEllipse(c.reduced(5.5f), 4.2f); g.fillEllipse(c.getCentreX() - 3.5f, c.getCentreY() - 3.5f, 7, 7);
+                    for (int k = 0; k < 8; ++k) { float a = k * 0.7854f; g.fillEllipse(c.getCentreX() + std::cos(a) * 11.5f - 2.3f, c.getCentreY() + std::sin(a) * 11.5f - 2.3f, 4.6f, 4.6f); } break;
+                case Flappy:
+                    g.fillEllipse(c.reduced(2));
+                    if (fg == juce::Colours::white)
+                    {
+                        g.setColour(juce::Colour(0xff111827)); g.fillEllipse(c.getCentreX() + 3, c.getCentreY() - 5, 5.0f, 5.0f);
+                        g.setColour(juce::Colour(0xfff97316)); g.fillRoundedRectangle(c.getRight() - 5, c.getCentreY(), 8, 5.0f, 2.0f);
+                    } break;
+                case Snake:
+                {
+                    juce::Path sn; sn.startNewSubPath(c.getX() + 3, c.getBottom() - 4);
+                    sn.lineTo(c.getRight() - 4, c.getBottom() - 4); sn.lineTo(c.getRight() - 4, c.getCentreY());
+                    sn.lineTo(c.getX() + 4, c.getCentreY()); sn.lineTo(c.getX() + 4, c.getY() + 4); sn.lineTo(c.getRight() - 4, c.getY() + 4);
+                    g.strokePath(sn, juce::PathStrokeType(4.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded)); break;
+                }
+            }
+        };
+
+        auto c = iconBox.reduced(12.5f);
+        drawGlyph(c.translated(0.0f, 1.8f), juce::Colours::black.withAlpha(0.32f));
+        drawGlyph(c, juce::Colours::white);
 
         if (isActiveDot)
         {
@@ -1286,18 +1463,16 @@ public:
             g.fillEllipse(iconBox.getRight() - 9, iconBox.getY() + 2, 7.5f, 7.5f);
         }
 
-        g.setColour(juce::Colours::white);
-        g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
         g.drawText(getButtonText(), area.toNearestInt(), juce::Justification::centred);
     }
 
 private:
-    IconType iconType;
-    juce::Colour col1, col2;
+    IconType iconType; juce::Colour col1, col2;
 };
 
 // ==============================================================================
-// Shaper, CandyCam, EQGraph, FlappyPork Components
+// Shaper, CandyCam, EQGraph, FlappyPork
 // ==============================================================================
 class ShaperGraphComponent : public juce::Component
 {
@@ -1482,62 +1657,125 @@ private:
 class FlappyPorkGame : public juce::Component
 {
 public:
-    FlappyPorkGame() { resetGame(); }
-    void resetGame() { birdY = 200.0f; birdVel = 0.0f; pipeX = 340.0f; pipeGapY = 180.0f; score = 0; gameOver = false; started = false; }
+    explicit FlappyPorkGame(PhoneVerbAudioProcessor& p) : proc(p) { resetGame(); }
+    void resetGame() { birdY = 210.0f; birdVel = 0.0f; pipeX = 350.0f; pipeGapY = 195.0f; score = 0; gameOver = false; started = false; passedPipe = false; }
+
     void tick()
     {
-        if (!started || gameOver) return;
-        birdVel += 0.55f; birdY += birdVel; pipeX -= 3.6f;
-        if (pipeX < -55.0f) { pipeX = static_cast<float>(getWidth()) + 20.0f; pipeGapY = 95.0f + juce::Random::getSystemRandom().nextFloat() * (getHeight() - 210.0f); if (++score > highScore) highScore = score; }
-        if (birdY < 14.0f || birdY > getHeight() - 14.0f || (97.0f > pipeX && 73.0f < pipeX + 48.0f && (birdY - 12.0f < pipeGapY - 62.0f || birdY + 12.0f > pipeGapY + 62.0f))) gameOver = true;
+        if (!gameOver) { scrollOffset = std::fmod(scrollOffset + 2.8f, 32.0f); cloudOffset = std::fmod(cloudOffset + 0.55f, 380.0f); wingPhase += 0.45f; }
+        if (!started || gameOver) { repaint(); return; }
+        birdVel += 0.52f; birdY += birdVel; pipeX -= 3.6f;
+        if (!passedPipe && pipeX + 52.0f < 85.0f) { passedPipe = true; if (++score > highScore) highScore = score; proc.phoneSfx.trigger(PhoneSfxSynth::FlappyScore); }
+        if (pipeX < -64.0f) { pipeX = static_cast<float>(getWidth()) + 24.0f; pipeGapY = 105.0f + juce::Random::getSystemRandom().nextFloat() * (getHeight() - 255.0f); passedPipe = false; }
+        const float groundY = static_cast<float>(getHeight()) - 46.0f;
+        if (birdY < 16.0f || birdY > groundY - 14.0f || (98.0f > pipeX && 72.0f < pipeX + 52.0f && (birdY - 12.0f < pipeGapY - 64.0f || birdY + 12.0f > pipeGapY + 64.0f)))
+        {
+            gameOver = true; proc.phoneSfx.trigger(PhoneSfxSynth::FlappyCrash);
+        }
         repaint();
     }
-    void mouseDown(const juce::MouseEvent&) override { if (gameOver) resetGame(); started = true; birdVel = -8.2f; repaint(); }
+
+    void mouseDown(const juce::MouseEvent&) override
+    {
+        if (gameOver) resetGame();
+        started = true; birdVel = -8.0f; proc.phoneSfx.trigger(PhoneSfxSynth::FlappyFlap); repaint();
+    }
+
     void paint(juce::Graphics& g) override
     {
-        auto b = getLocalBounds().toFloat();
-        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff0ea5e9), 0, 0, juce::Colour(0xff1e1b4b), 0, b.getHeight(), false));
+        auto b = getLocalBounds().toFloat(); const float groundY = b.getBottom() - 46.0f;
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff38bdf8), 0, 0, juce::Colour(0xff0369a1), 0, groundY, false));
         g.fillRoundedRectangle(b, 16.0f);
-        g.setColour(juce::Colour(0xff22c55e));
-        g.fillRoundedRectangle(pipeX, 0.0f, 48.0f, pipeGapY - 62.0f, 6.0f);
-        g.fillRoundedRectangle(pipeX, pipeGapY + 62.0f, 48.0f, b.getHeight() - (pipeGapY + 62.0f), 6.0f);
-        g.setColour(juce::Colour(0xfff472b6)); g.fillEllipse(71.0f, birdY - 14.0f, 28.0f, 28.0f);
-        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(24.0f, juce::Font::bold));
-        g.drawText(juce::String(score) + "  (Best " + juce::String(highScore) + ")", 0, 14, getWidth(), 30, juce::Justification::centred);
-        if (!started) g.drawText("TAP TO FLAP", 0, getHeight() / 2 - 20, getWidth(), 40, juce::Justification::centred);
-        else if (gameOver) g.drawText("GAME OVER - TAP", 0, getHeight() / 2 - 20, getWidth(), 40, juce::Justification::centred);
+        juce::Path clip; clip.addRoundedRectangle(b, 16.0f); g.saveState(); g.reduceClipRegion(clip);
+
+        g.setColour(juce::Colours::white.withAlpha(0.75f));
+        for (int i = 0; i < 3; ++i)
+        {
+            float cx = std::fmod(i * 140.0f - cloudOffset + 420.0f, 420.0f) - 40.0f, cy = 55.0f + (i % 2) * 35.0f;
+            g.fillEllipse(cx, cy, 52.0f, 24.0f); g.fillEllipse(cx + 18.0f, cy - 10.0f, 36.0f, 26.0f);
+        }
+        g.setColour(juce::Colour(0xff0c4a6e).withAlpha(0.55f));
+        const int bHeights[9] = { 55, 85, 42, 105, 68, 92, 48, 76, 60 };
+        for (int i = 0; i < 9; ++i) g.fillRect(i * 42.0f, groundY - bHeights[i], 38.0f, static_cast<float>(bHeights[i]));
+
+        auto drawPipe = [&](float x, float y, float w, float h, bool isTop)
+        {
+            if (h <= 0.0f) return;
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xff4ade80), x, y, juce::Colour(0xff15803d), x + w, y, false));
+            g.fillRect(x, y, w, h); g.setColour(juce::Colours::white.withAlpha(0.28f)); g.fillRect(x + 7.0f, y, 7.0f, h);
+            g.setColour(juce::Colour(0xff052e16)); g.drawRect(x, y, w, h, 1.8f);
+            const float capY = isTop ? (y + h - 22.0f) : y;
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xff86efac), x - 4.0f, capY, juce::Colour(0xff166534), x + w + 4.0f, capY, false));
+            g.fillRoundedRectangle(x - 4.0f, capY, w + 8.0f, 22.0f, 4.0f);
+            g.setColour(juce::Colour(0xff052e16)); g.drawRoundedRectangle(x - 4.0f, capY, w + 8.0f, 22.0f, 4.0f, 1.8f);
+        };
+        drawPipe(pipeX, 0.0f, 52.0f, pipeGapY - 64.0f, true);
+        drawPipe(pipeX, pipeGapY + 64.0f, 52.0f, groundY - (pipeGapY + 64.0f), false);
+
+        g.setColour(juce::Colour(0xffb45309)); g.fillRect(0.0f, groundY + 14.0f, b.getWidth(), 32.0f);
+        g.setColour(juce::Colour(0xff22c55e)); g.fillRect(0.0f, groundY, b.getWidth(), 14.0f);
+        g.setColour(juce::Colour(0xff15803d));
+        for (float gx = -32.0f; gx < b.getWidth() + 32.0f; gx += 32.0f) g.fillRect(gx - scrollOffset, groundY, 16.0f, 14.0f);
+
+        g.saveState();
+        g.addTransform(juce::AffineTransform::rotation(juce::jlimit(-0.45f, 0.75f, birdVel * 0.06f), 85.0f, birdY));
+        g.setColour(juce::Colour(0xffec4899)); g.fillEllipse(72.0f, birdY - 19.0f, 9.0f, 10.0f); g.fillEllipse(84.0f, birdY - 19.0f, 9.0f, 10.0f);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xfff9a8d4), 70.0f, birdY - 15.0f, juce::Colour(0xffdb2777), 100.0f, birdY + 15.0f, false));
+        g.fillEllipse(69.0f, birdY - 14.0f, 32.0f, 28.0f);
+        g.setColour(juce::Colour(0xfffce7f3)); g.fillEllipse(71.0f, birdY + std::sin(wingPhase) * 4.5f - 2.0f, 15.0f, 10.0f);
+        g.setColour(juce::Colour(0xfffda4af)); g.fillEllipse(95.0f, birdY - 4.0f, 12.0f, 9.0f);
+        g.setColour(juce::Colours::white); g.fillEllipse(86.0f, birdY - 9.0f, 9.0f, 9.0f);
+        g.setColour(juce::Colours::black);
+        if (gameOver) { g.drawLine(88.0f, birdY - 7.0f, 93.0f, birdY - 2.0f, 1.8f); g.drawLine(93.0f, birdY - 7.0f, 88.0f, birdY - 2.0f, 1.8f); }
+        else g.fillEllipse(90.0f, birdY - 6.5f, 4.0f, 4.0f);
+        g.restoreState();
+
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(32.0f, juce::Font::bold));
+        g.drawText(juce::String(score), 0, 14, getWidth(), 36, juce::Justification::centred);
+        g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+        g.drawText("BEST: " + juce::String(highScore), 0, 48, getWidth(), 20, juce::Justification::centred);
+        if (!started) g.drawText("TAP TO FLAP", 0, static_cast<int>(b.getCentreY() - 22), getWidth(), 40, juce::Justification::centred);
+        else if (gameOver) g.drawText("GAME OVER - TAP", 0, static_cast<int>(b.getCentreY() - 22), getWidth(), 40, juce::Justification::centred);
+        g.restoreState();
     }
 private:
-    float birdY = 200.0f, birdVel = 0.0f, pipeX = 340.0f, pipeGapY = 180.0f;
-    int score = 0, highScore = 0; bool started = false, gameOver = false;
+    PhoneVerbAudioProcessor& proc;
+    float birdY = 210.0f, birdVel = 0.0f, pipeX = 350.0f, pipeGapY = 195.0f, scrollOffset = 0.0f, cloudOffset = 0.0f, wingPhase = 0.0f;
+    int score = 0, highScore = 0; bool started = false, gameOver = false, passedPipe = false;
 };
 
 // ==============================================================================
-// Main PhoneVerb OS 5.0 Editor
+// Main PhoneVerb OS 8.0 Editor
 // ==============================================================================
 class PhoneVerbAudioProcessorEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
-    enum Screen { Home, CallIncoming, CallAnswered, CallDeclined, AppInsta, AppEQ, AppRVox, AppOzone, AppHalf, AppSuper, AppSat, AppBit, AppDel, AppShp, AppCandy, AppPresets, AppSettings, AppFlappy };
+    enum Screen { Home, CallIncoming, CallAnswered, CallDeclined, CallKeypad, AppInsta, AppEQ, AppRVox, AppOzone, AppHalf, AppSuper, AppSat, AppBit, AppDel, AppShp, AppCandy, AppPresets, AppSettings, AppFlappy, AppSnake };
 
     explicit PhoneVerbAudioProcessorEditor(PhoneVerbAudioProcessor& p)
         : AudioProcessorEditor(&p), proc(p),
-          appPhone("PorkCall", AppIconButton::Phone, juce::Colour(0xff4ade80), juce::Colour(0xff16a34a)),
+          appPhone("PorkCall", AppIconButton::Phone, juce::Colour(0xff4ade80), juce::Colour(0xff15803d)),
           appInsta("InstaMix", AppIconButton::Insta, juce::Colour(0xfff58529), juce::Colour(0xffdd2a7b)),
-          appEq("FreqTok", AppIconButton::EQ, juce::Colour(0xff38bdf8), juce::Colour(0xff2563eb)),
-          appShp("BeatBender", AppIconButton::Shaper, juce::Colour(0xfff472b6), juce::Colour(0xffdb2777)),
+          appEq("FreqTok", AppIconButton::EQ, juce::Colour(0xff38bdf8), juce::Colour(0xff1d4ed8)),
+          appShp("BeatBender", AppIconButton::Shaper, juce::Colour(0xfff472b6), juce::Colour(0xffbe185d)),
           appRVox("R-Pork", AppIconButton::RVox, juce::Colour(0xff2dd4bf), juce::Colour(0xff0f766e)),
-          appOzone("iMaster", AppIconButton::Ozone, juce::Colour(0xff60a5fa), juce::Colour(0xff1d4ed8)),
+          appOzone("iMaster", AppIconButton::Ozone, juce::Colour(0xff60a5fa), juce::Colour(0xff1e3a8a)),
           appHalf("HalfBaked", AppIconButton::Half, juce::Colour(0xfffbbf24), juce::Colour(0xffb45309)),
-          appSuper("SuperPork", AppIconButton::Super, juce::Colour(0xffa78bfa), juce::Colour(0xff5b21b6)),
-          appSat("DeepFry", AppIconButton::Sat, juce::Colour(0xfffb923c), juce::Colour(0xffea580c)),
-          appBit("PotatoFi", AppIconButton::Bit, juce::Colour(0xffc084fc), juce::Colour(0xff7e22ce)),
-          appDel("EchoGram", AppIconButton::Delay, juce::Colour(0xff818cf8), juce::Colour(0xff4f46e5)),
-          appCandy("CandyCam", AppIconButton::Candy, juce::Colour(0xff22d3ee), juce::Colour(0xff0284c7)),
-          appPresets("CloudVault", AppIconButton::Presets, juce::Colour(0xff34d399), juce::Colour(0xff059669)),
-          appSettings("iSettings", AppIconButton::Settings, juce::Colour(0xff94a3b8), juce::Colour(0xff475569)),
-          appFlappy("FlappyPork", AppIconButton::Flappy, juce::Colour(0xfffacc15), juce::Colour(0xffca8a04)),
-          instaMix(p), eqGraph(p, [this](int b) { selectEqBand(b); }), shaperGraph(p), candyCam(p)
+          appSuper("SuperPork", AppIconButton::Super, juce::Colour(0xffa78bfa), juce::Colour(0xff4c1d95)),
+          appSat("DeepFry", AppIconButton::Sat, juce::Colour(0xfffb923c), juce::Colour(0xffc2410c)),
+          appBit("PotatoFi", AppIconButton::Bit, juce::Colour(0xffc084fc), juce::Colour(0xff6b21a8)),
+          appDel("EchoGram", AppIconButton::Delay, juce::Colour(0xff818cf8), juce::Colour(0xff3730a3)),
+          appCandy("CandyCam", AppIconButton::Candy, juce::Colour(0xff22d3ee), juce::Colour(0xff0369a1)),
+          appPresets("CloudVault", AppIconButton::Presets, juce::Colour(0xff34d399), juce::Colour(0xff047857)),
+          appSettings("iSettings", AppIconButton::Settings, juce::Colour(0xff94a3b8), juce::Colour(0xff334155)),
+          appFlappy("FlappyPork", AppIconButton::Flappy, juce::Colour(0xfffacc15), juce::Colour(0xffa16207)),
+          appSnake("PorkSnake", AppIconButton::Snake, juce::Colour(0xff4ade80), juce::Colour(0xff047857)),
+          instaMix(p),
+          answerBtn("Answer", juce::Colour(0xff22c55e), true),
+          declineBtn("Decline", juce::Colour(0xffef4444), false),
+          hangUpBtn("Hang Up", juce::Colour(0xffef4444), false),
+          keypadCallBtn("Call", juce::Colour(0xff22c55e), true),
+          eqGraph(p, [this](int b) { selectEqBand(b); }), shaperGraph(p), candyCam(p), flappyGame(p), snakeGame(p)
     {
         setLookAndFeel(&studioLnf);
         setSize(406, 780);
@@ -1545,8 +1783,7 @@ public:
         if (proc.callerImagePath.isNotEmpty()) callerImage = juce::ImageFileFormat::loadFrom(juce::File(proc.callerImagePath));
         if (proc.wallpaperPath.isNotEmpty()) customWallpaper = juce::ImageFileFormat::loadFrom(juce::File(proc.wallpaperPath));
 
-        sidePowerBtn.setButtonText("");
-        sidePowerBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff71717a));
+        sidePowerBtn.setButtonText(""); sidePowerBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff71717a));
         sidePowerBtn.onClick = [this]
         {
             isLocked = !isLocked;
@@ -1559,13 +1796,13 @@ public:
         bindApp(appPhone, CallIncoming); bindApp(appInsta, AppInsta); bindApp(appEq, AppEQ); bindApp(appShp, AppShp);
         bindApp(appRVox, AppRVox); bindApp(appOzone, AppOzone); bindApp(appHalf, AppHalf); bindApp(appSuper, AppSuper);
         bindApp(appSat, AppSat); bindApp(appBit, AppBit); bindApp(appDel, AppDel); bindApp(appCandy, AppCandy);
-        bindApp(appPresets, AppPresets); bindApp(appSettings, AppSettings); bindApp(appFlappy, AppFlappy);
+        bindApp(appPresets, AppPresets); bindApp(appSettings, AppSettings); bindApp(appFlappy, AppFlappy); bindApp(appSnake, AppSnake);
 
-        homeBarBtn.setButtonText("");
-        homeBarBtn.setColour(juce::TextButton::buttonColourId, juce::Colours::white.withAlpha(0.85f));
-        homeBarBtn.onClick = [this] { proc.ringtonePlaying.store(false); setScreen(Home); };
+        homeBarBtn.setButtonText(""); homeBarBtn.setColour(juce::TextButton::buttonColourId, juce::Colours::white.withAlpha(0.85f));
+        homeBarBtn.onClick = [this] { proc.phoneSfx.ringtoneOn.store(false); setScreen(Home); };
         addChildComponent(homeBarBtn);
 
+        // PorkCall & DTMF Keypad + Cheat Codes
         callerNameEditor.setText(proc.callerName); callerNameEditor.setJustification(juce::Justification::centred);
         callerNameEditor.setFont(juce::FontOptions(24.0f, juce::Font::bold));
         callerNameEditor.setColour(juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
@@ -1574,35 +1811,75 @@ public:
         callerNameEditor.onTextChange = [this] { proc.callerName = callerNameEditor.getText(); };
         addChildComponent(callerNameEditor);
 
-        choosePhotoBtn.setButtonText("Choose Photo"); choosePhotoBtn.onClick = [this] { openPhotoChooser(false); }; addChildComponent(choosePhotoBtn);
-        ringBtn.setButtonText("Ringtone: OFF"); ringBtn.onClick = [this] { bool n = !proc.ringtonePlaying.load(); proc.ringtonePlaying.store(n); ringBtn.setButtonText(n ? "Ringtone: ON" : "Ringtone: OFF"); }; addChildComponent(ringBtn);
-        answerBtn.setButtonText("Answer"); answerBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff22c55e));
-        answerBtn.onClick = [this] { proc.ringtonePlaying.store(false); if (proc.apvts.getRawParameterValue("rev_wet")->load() <= 0.001f) if (auto* pw = proc.apvts.getParameter("rev_wet")) pw->setValueNotifyingHost(0.35f); setScreen(CallAnswered); };
+        choosePhotoBtn.setButtonText("Photo"); choosePhotoBtn.onClick = [this] { openPhotoChooser(false); }; addChildComponent(choosePhotoBtn);
+        ringBtn.setButtonText("Ring: OFF");
+        ringBtn.onClick = [this] { bool n = !proc.phoneSfx.ringtoneOn.load(); proc.phoneSfx.ringtoneOn.store(n); ringBtn.setButtonText(n ? "Ring: ON" : "Ring: OFF"); };
+        addChildComponent(ringBtn);
+        voicemailBtn.setButtonText("Voicemail"); voicemailBtn.onClick = [this] { proc.phoneSfx.trigger(PhoneSfxSynth::Voicemail); }; addChildComponent(voicemailBtn);
+        keypadOpenBtn.setButtonText("Keypad"); keypadOpenBtn.onClick = [this] { cheatStatus.clear(); setScreen(CallKeypad); }; addChildComponent(keypadOpenBtn);
+
+        const char* digits[12] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#" };
+        const char* subs[12]   = { "", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "", "+", "" };
+        for (int i = 0; i < 12; ++i)
+        {
+            dtmfKeys[i].setup(digits[i], subs[i]);
+            dtmfKeys[i].onClick = [this, i, d = juce::String(digits[i])]
+            {
+                proc.phoneSfx.triggerDtmf(i);
+                cheatStatus.clear();
+                if (dialedNumber.length() < 14) dialedNumber += d;
+                repaint();
+            };
+            addChildComponent(dtmfKeys[i]);
+        }
+        keypadClearBtn.setButtonText("Clear"); keypadClearBtn.onClick = [this] { dialedNumber.clear(); cheatStatus.clear(); repaint(); }; addChildComponent(keypadClearBtn);
+        keypadBackBtn.setButtonText("Back"); keypadBackBtn.onClick = [this] { setScreen(CallIncoming); }; addChildComponent(keypadBackBtn);
+        keypadCallBtn.onClick = [this]
+        {
+            auto msg = proc.tryCheatCode(dialedNumber);
+            if (msg.isNotEmpty())
+            {
+                cheatStatus = msg;
+                dialedNumber.clear();
+                repaint();
+            }
+            else
+            {
+                proc.phoneSfx.trigger(PhoneSfxSynth::Answer);
+                if (proc.apvts.getRawParameterValue("rev_wet")->load() <= 0.001f)
+                    if (auto* pw = proc.apvts.getParameter("rev_wet")) pw->setValueNotifyingHost(0.35f);
+                setScreen(CallAnswered);
+            }
+        };
+        addChildComponent(keypadCallBtn);
+
+        answerBtn.onClick = [this]
+        {
+            proc.phoneSfx.ringtoneOn.store(false); ringBtn.setButtonText("Ring: OFF");
+            proc.phoneSfx.trigger(PhoneSfxSynth::Answer);
+            if (proc.apvts.getRawParameterValue("rev_wet")->load() <= 0.001f)
+                if (auto* pw = proc.apvts.getParameter("rev_wet")) pw->setValueNotifyingHost(0.35f);
+            setScreen(CallAnswered);
+        };
         addChildComponent(answerBtn);
-        declineBtn.setButtonText("Decline"); declineBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xffef4444));
-        declineBtn.onClick = [this] { proc.ringtonePlaying.store(false); setScreen(CallDeclined); }; addChildComponent(declineBtn);
-        hangUpBtn.setButtonText("Hang Up"); hangUpBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xffef4444));
-        hangUpBtn.onClick = [this] { setScreen(CallIncoming); }; addChildComponent(hangUpBtn);
+        declineBtn.onClick = [this] { proc.phoneSfx.ringtoneOn.store(false); ringBtn.setButtonText("Ring: OFF"); proc.phoneSfx.trigger(PhoneSfxSynth::Decline); setScreen(CallDeclined); };
+        addChildComponent(declineBtn);
+        hangUpBtn.onClick = [this] { proc.phoneSfx.trigger(PhoneSfxSynth::HangUp); setScreen(CallIncoming); };
+        addChildComponent(hangUpBtn);
 
         auto setupKnob = [this](juce::Slider& s, juce::Label& l, const juce::String& name, juce::Colour accent)
         {
-            s.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-            s.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 18);
-            s.setColour(juce::Slider::rotarySliderFillColourId, accent);
-            addChildComponent(s);
+            s.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag); s.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 70, 18);
+            s.setColour(juce::Slider::rotarySliderFillColourId, accent); addChildComponent(s);
             l.setText(name, juce::dontSendNotification); l.setJustificationType(juce::Justification::centred);
-            l.setFont(juce::FontOptions(11.5f, juce::Font::bold)); l.setColour(juce::Label::textColourId, juce::Colour(0xffcbd5e1));
-            addChildComponent(l);
+            l.setFont(juce::FontOptions(11.5f, juce::Font::bold)); l.setColour(juce::Label::textColourId, juce::Colour(0xffcbd5e1)); addChildComponent(l);
         };
         auto setupFader = [this](juce::Slider& s, juce::Label& l, const juce::String& name, juce::Colour accent)
         {
-            s.setSliderStyle(juce::Slider::LinearVertical);
-            s.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 64, 18);
-            s.setColour(juce::Slider::trackColourId, accent);
-            addChildComponent(s);
+            s.setSliderStyle(juce::Slider::LinearVertical); s.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 64, 18);
+            s.setColour(juce::Slider::trackColourId, accent); addChildComponent(s);
             l.setText(name, juce::dontSendNotification); l.setJustificationType(juce::Justification::centred);
-            l.setFont(juce::FontOptions(11.5f, juce::Font::bold)); l.setColour(juce::Label::textColourId, juce::Colour(0xffcbd5e1));
-            addChildComponent(l);
+            l.setFont(juce::FontOptions(11.5f, juce::Font::bold)); l.setColour(juce::Label::textColourId, juce::Colour(0xffcbd5e1)); addChildComponent(l);
         };
 
         setupKnob(wetSlider, wetLabel, "WET", juce::Colour(0xff22c55e)); setupKnob(drySlider, dryLabel, "DRY", juce::Colour(0xffef4444));
@@ -1669,7 +1946,7 @@ public:
         wallpaperBox.onChange = [this] { proc.wallpaperIdx = wallpaperBox.getSelectedId() - 1; repaint(); };
         addChildComponent(wallpaperBox);
         loadWallpaperBtn.setButtonText("Choose Custom Wallpaper"); loadWallpaperBtn.onClick = [this] { openPhotoChooser(true); }; addChildComponent(loadWallpaperBtn);
-        addChildComponent(flappyGame);
+        addChildComponent(flappyGame); addChildComponent(snakeGame);
 
         // Attachments
         bypassAtt = std::make_unique<ButtonAtt>(proc.apvts, "bypass", bypassToggle); masterAtt = std::make_unique<SliderAtt>(proc.apvts, "master_db", masterSlider);
@@ -1707,8 +1984,7 @@ public:
     {
         g.fillAll(juce::Colour(0xff050507));
 
-        // Left titanium hardware buttons
-        g.setColour(juce::Colour(0xff52525b));
+        g.setColour(juce::Colour(0xff71717a));
         g.fillRoundedRectangle(6.0f, 130.0f, 5.0f, 34.0f, 2.0f);
         g.fillRoundedRectangle(6.0f, 185.0f, 5.0f, 58.0f, 2.0f);
         g.fillRoundedRectangle(6.0f, 255.0f, 5.0f, 58.0f, 2.0f);
@@ -1717,15 +1993,38 @@ public:
 
         if (isLocked)
         {
-            g.setColour(juce::Colour(0xff030407)); g.fillRoundedRectangle(phone, 42.0f);
-            g.setColour(juce::Colour(0xff52525b)); g.drawRoundedRectangle(phone, 42.0f, 3.5f);
-            g.setColour(juce::Colours::white.withAlpha(0.88f));
-            g.setFont(juce::FontOptions(64.0f, juce::Font::bold));
-            g.drawText(juce::Time::getCurrentTime().formatted("%I:%M"), phone.withTrimmedTop(110.0f).removeFromTop(80.0f).toNearestInt(), juce::Justification::centred);
-            g.setColour(juce::Colour(0xfff59e0b)); g.setFont(juce::FontOptions(13.5f, juce::Font::bold));
-            g.drawText("LOCKED  |  AIRPLANE MODE (BYPASSED)", phone.withTrimmedTop(210.0f).removeFromTop(30.0f).toNearestInt(), juce::Justification::centred);
-            g.setColour(juce::Colours::white.withAlpha(0.45f)); g.setFont(juce::FontOptions(12.5f));
-            g.drawText("Click Side Power Button to Wake", phone.withTrimmedTop(560.0f).removeFromTop(30.0f).toNearestInt(), juce::Justification::centred);
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xff0b0f1a), phone.getTopLeft(), juce::Colour(0xff030407), phone.getBottomRight(), false));
+            g.fillRoundedRectangle(phone, 44.0f);
+            g.setColour(juce::Colour(0xff71717a)); g.drawRoundedRectangle(phone, 44.0f, 3.8f);
+            g.setColour(juce::Colours::black); g.drawRoundedRectangle(phone.reduced(3.2f), 41.0f, 2.5f);
+
+            g.setColour(juce::Colours::white.withAlpha(0.75f)); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+            g.drawText(juce::Time::getCurrentTime().formatted("%A, %B %d"), phone.withTrimmedTop(64.0f).removeFromTop(24.0f).toNearestInt(), juce::Justification::centred);
+            g.setColour(juce::Colours::white.withAlpha(0.95f)); g.setFont(juce::FontOptions(66.0f, juce::Font::bold));
+            g.drawText(juce::Time::getCurrentTime().formatted("%I:%M"), phone.withTrimmedTop(86.0f).removeFromTop(76.0f).toNearestInt(), juce::Justification::centred);
+            g.setColour(juce::Colour(0xfff59e0b)); g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+            g.drawText("AIRPLANE MODE  |  ALL FX BYPASSED", phone.withTrimmedTop(168.0f).removeFromTop(22.0f).toNearestInt(), juce::Justification::centred);
+
+            auto drawNotif = [&](float y, const juce::String& app, const juce::String& ago, const juce::String& title, const juce::String& body, juce::Colour dotCol)
+            {
+                auto card = juce::Rectangle<float>(32.0f, y, getWidth() - 64.0f, 74.0f);
+                g.setColour(juce::Colours::white.withAlpha(0.10f)); g.fillRoundedRectangle(card, 18.0f);
+                g.setColour(juce::Colours::white.withAlpha(0.14f)); g.drawRoundedRectangle(card, 18.0f, 1.0f);
+                g.setColour(dotCol); g.fillRoundedRectangle(card.getX() + 12.0f, card.getY() + 12.0f, 16.0f, 16.0f, 5.0f);
+                g.setColour(juce::Colours::white.withAlpha(0.75f)); g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+                g.drawText(app, static_cast<int>(card.getX() + 34), static_cast<int>(card.getY() + 11), 160, 16, juce::Justification::left);
+                g.drawText(ago, static_cast<int>(card.getRight() - 74), static_cast<int>(card.getY() + 11), 62, 16, juce::Justification::right);
+                g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+                g.drawText(title, static_cast<int>(card.getX() + 14), static_cast<int>(card.getY() + 32), static_cast<int>(card.getWidth() - 28), 18, juce::Justification::left);
+                g.setColour(juce::Colours::white.withAlpha(0.78f)); g.setFont(juce::FontOptions(11.5f));
+                g.drawText(body, static_cast<int>(card.getX() + 14), static_cast<int>(card.getY() + 50), static_cast<int>(card.getWidth() - 28), 16, juce::Justification::left);
+            };
+            drawNotif(225.0f, "PORKCALL", "3m ago", "Missed Call: " + proc.callerName, "Try dialing 808, 420, 911, or 777", juce::Colour(0xff22c55e));
+            drawNotif(312.0f, "FL STUDIO", "1m ago", "CPU Load at 99% (42 Underruns)", "Too many Soundgoodizers on Master Bus", juce::Colour(0xfff97316));
+            drawNotif(399.0f, "INSTAMIX", "now", "Your mix needs more doomscrolling", "Scroll to 100/100 for maximum loudness", juce::Colour(0xffdd2a7b));
+
+            g.setColour(juce::Colours::white.withAlpha(0.45f)); g.setFont(juce::FontOptions(12.0f));
+            g.drawText("Click Side Power Button -> to Wake", phone.withTrimmedTop(660.0f).removeFromTop(26.0f).toNearestInt(), juce::Justification::centred);
             return;
         }
 
@@ -1733,7 +2032,7 @@ public:
         {
             if (proc.wallpaperIdx == 5 && customWallpaper.isValid())
             {
-                juce::Path clip; clip.addRoundedRectangle(phone, 42.0f);
+                juce::Path clip; clip.addRoundedRectangle(phone, 44.0f);
                 g.saveState(); g.reduceClipRegion(clip);
                 g.drawImage(customWallpaper, phone, juce::RectanglePlacement::fillDestination);
                 g.setColour(juce::Colours::black.withAlpha(0.28f)); g.fillRect(phone); g.restoreState();
@@ -1744,56 +2043,81 @@ public:
                 const juce::Colour c2s[5] = { juce::Colour(0xff0f172a), juce::Colour(0xffbe185d), juce::Colour(0xff0e7490), juce::Colour(0xff0f172a), juce::Colour(0xff312e81) };
                 int idx = juce::jlimit(0, 4, proc.wallpaperIdx);
                 g.setGradientFill(juce::ColourGradient(c1s[idx], phone.getTopLeft(), c2s[idx], phone.getBottomRight(), false));
-                g.fillRoundedRectangle(phone, 42.0f);
+                g.fillRoundedRectangle(phone, 44.0f);
             }
         }
         else
         {
-            g.setGradientFill(juce::ColourGradient(juce::Colour(0xff131722), phone.getTopLeft(), juce::Colour(0xff0b0d13), phone.getBottomRight(), false));
-            g.fillRoundedRectangle(phone, 42.0f);
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xff141824), phone.getTopLeft(), juce::Colour(0xff090b11), phone.getBottomRight(), false));
+            g.fillRoundedRectangle(phone, 44.0f);
 
-            // Frosted hardware rack panel inside FX apps
-            if (screen != CallIncoming && screen != AppInsta && screen != AppFlappy)
+            if (screen != CallIncoming && screen != CallKeypad && screen != AppInsta && screen != AppFlappy && screen != AppSnake)
             {
                 auto card = juce::Rectangle<float>(26.0f, 96.0f, getWidth() - 52.0f, getHeight() - 156.0f);
-                g.setColour(juce::Colours::white.withAlpha(0.035f));
-                g.fillRoundedRectangle(card, 20.0f);
-                g.setColour(juce::Colours::white.withAlpha(0.08f));
-                g.drawRoundedRectangle(card, 20.0f, 1.0f);
+                g.setColour(juce::Colours::white.withAlpha(0.035f)); g.fillRoundedRectangle(card, 22.0f);
+                g.setColour(juce::Colours::white.withAlpha(0.08f)); g.drawRoundedRectangle(card, 22.0f, 1.0f);
             }
         }
 
-        g.setColour(juce::Colour(0xff52525b)); g.drawRoundedRectangle(phone, 42.0f, 3.5f);
+        g.setColour(juce::Colour(0xff71717a)); g.drawRoundedRectangle(phone, 44.0f, 3.8f);
+        g.setColour(juce::Colours::black); g.drawRoundedRectangle(phone.reduced(3.2f), 41.0f, 2.5f);
 
         // Dynamic Island
         const bool bypassed = proc.apvts.getRawParameterValue("bypass")->load() > 0.5f;
         const bool hasAudio = std::max(proc.peakL.load(), proc.peakR.load()) > 0.01f;
-        auto island = juce::Rectangle<float>(phone.getCentreX() - 58.0f, phone.getY() + 12.0f, 116.0f, 24.0f);
+        auto island = juce::Rectangle<float>(phone.getCentreX() - 58.0f, phone.getY() + 14.0f, 116.0f, 24.0f);
         g.setColour(juce::Colours::black); g.fillRoundedRectangle(island, 12.0f);
+        g.setColour(juce::Colour(0xff1e293b)); g.fillEllipse(island.getRight() - 18.0f, island.getCentreY() - 4.0f, 8.0f, 8.0f);
+        g.setColour(juce::Colour(0xff38bdf8).withAlpha(0.4f)); g.fillEllipse(island.getRight() - 16.0f, island.getCentreY() - 2.0f, 3.0f, 3.0f);
+
         if (bypassed)
         {
-            g.setColour(juce::Colour(0xfff59e0b)); g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
-            g.drawText("AIRPLANE MODE", island.toNearestInt(), juce::Justification::centred);
+            g.setColour(juce::Colour(0xfff59e0b)); g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
+            g.drawText("AIRPLANE", island.withTrimmedRight(18.0f).toNearestInt(), juce::Justification::centred);
         }
         else if (hasAudio)
         {
             g.setColour(juce::Colour(0xff22c55e)); g.fillEllipse(island.getX() + 10.0f, island.getCentreY() - 3.5f, 7.0f, 7.0f);
-            g.setColour(juce::Colours::white.withAlpha(0.85f)); g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
-            g.drawText("LIVE FX", island.withTrimmedLeft(14.0f).toNearestInt(), juce::Justification::centred);
+            g.setColour(juce::Colours::white.withAlpha(0.85f)); g.setFont(juce::FontOptions(9.0f, juce::Font::bold));
+            g.drawText("LIVE FX", island.withTrimmedLeft(12.0f).withTrimmedRight(16.0f).toNearestInt(), juce::Justification::centred);
         }
 
-        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
-        g.drawText(juce::Time::getCurrentTime().formatted("%I:%M"), 34, 20, 60, 20, juce::Justification::left);
-        g.drawText(bypassed ? "OFF  100%" : "5G  100%", getWidth() - 112, 20, 76, 20, juce::Justification::right);
+        // Status Bar
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
+        g.drawText(juce::Time::getCurrentTime().formatted("%I:%M"), 36, 19, 60, 20, juce::Justification::left);
+        for (int i = 0; i < 4; ++i)
+        {
+            const float bh = 4.0f + i * 2.5f;
+            g.setColour(bypassed ? juce::Colours::white.withAlpha(0.25f) : juce::Colours::white);
+            g.fillRoundedRectangle(getWidth() - 96.0f + i * 4.5f, 33.0f - bh, 3.0f, bh, 1.0f);
+        }
+        auto bat = juce::Rectangle<float>(getWidth() - 68.0f, 22.0f, 24.0f, 12.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.6f)); g.drawRoundedRectangle(bat, 3.0f, 1.2f);
+        g.fillRect(bat.getRight() + 1.0f, bat.getCentreY() - 2.5f, 2.0f, 5.0f);
+        g.setColour(juce::Colour(0xff22c55e)); g.fillRoundedRectangle(bat.reduced(2.0f), 1.5f);
 
         if (screen == Home)
         {
             g.setColour(juce::Colours::white.withAlpha(0.14f));
-            g.fillRoundedRectangle(28.0f, getHeight() - 142.0f, getWidth() - 56.0f, 94.0f, 28.0f);
+            g.fillRoundedRectangle(24.0f, getHeight() - 142.0f, getWidth() - 48.0f, 94.0f, 28.0f);
+        }
+        else if (screen == CallKeypad)
+        {
+            drawHeader(g, "PorkCall Keypad");
+            if (cheatStatus.isNotEmpty())
+            {
+                g.setColour(juce::Colour(0xff4ade80)); g.setFont(juce::FontOptions(20.0f, juce::Font::bold));
+                g.drawText(cheatStatus, 32, 112, getWidth() - 64, 38, juce::Justification::centred);
+            }
+            else
+            {
+                g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(30.0f, juce::Font::bold));
+                g.drawText(dialedNumber.isEmpty() ? "808 / 420 / 911 / 777" : dialedNumber, 32, 112, getWidth() - 64, 38, juce::Justification::centred);
+            }
         }
         else if (screen == CallIncoming || screen == CallAnswered || screen == CallDeclined)
         {
-            const float cx = getWidth() * 0.5f, cy = (screen == CallIncoming) ? 235.0f : 148.0f, r = (screen == CallIncoming) ? 68.0f : 40.0f;
+            const float cx = getWidth() * 0.5f, cy = (screen == CallIncoming) ? 225.0f : 148.0f, r = (screen == CallIncoming) ? 66.0f : 40.0f;
             if (screen == CallIncoming)
             {
                 float pulse = 0.5f + 0.5f * std::sin(pulsePhase);
@@ -1829,6 +2153,7 @@ public:
         else if (screen == AppPresets) drawHeader(g, "CloudVault Presets");
         else if (screen == AppSettings) drawHeader(g, "iSettings");
         else if (screen == AppFlappy) drawHeader(g, "FlappyPork");
+        else if (screen == AppSnake) drawHeader(g, "PorkSnake");
     }
 
     void resized() override
@@ -1836,19 +2161,32 @@ public:
         sidePowerBtn.setBounds(getWidth() - 10, 200, 9, 86);
         homeBarBtn.setBounds(getWidth() / 2 - 65, getHeight() - 28, 130, 6);
 
+        // 4x3 Grid + 4-Icon Bottom Dock
         const int w = 78, h = 92, sx = 34, dx = 86;
         appPhone.setBounds(sx, 86, w, h); appInsta.setBounds(sx + dx, 86, w, h); appEq.setBounds(sx + dx * 2, 86, w, h); appShp.setBounds(sx + dx * 3, 86, w, h);
         appRVox.setBounds(sx, 198, w, h); appOzone.setBounds(sx + dx, 198, w, h); appHalf.setBounds(sx + dx * 2, 198, w, h); appSuper.setBounds(sx + dx * 3, 198, w, h);
         appSat.setBounds(sx, 310, w, h); appBit.setBounds(sx + dx, 310, w, h); appDel.setBounds(sx + dx * 2, 310, w, h); appCandy.setBounds(sx + dx * 3, 310, w, h);
-        appPresets.setBounds(58, getHeight() - 138, w, h); appSettings.setBounds(164, getHeight() - 138, w, h); appFlappy.setBounds(270, getHeight() - 138, w, h);
+
+        appPresets.setBounds(sx, getHeight() - 138, w, h);
+        appSettings.setBounds(sx + dx, getHeight() - 138, w, h);
+        appFlappy.setBounds(sx + dx * 2, getHeight() - 138, w, h);
+        appSnake.setBounds(sx + dx * 3, getHeight() - 138, w, h);
 
         instaMix.setBounds(28, 102, getWidth() - 56, 520);
-        callerNameEditor.setBounds(44, 340, getWidth() - 88, 36); choosePhotoBtn.setBounds(64, 395, 125, 34); ringBtn.setBounds(216, 395, 125, 34);
-        answerBtn.setBounds(54, 560, 130, 58); declineBtn.setBounds(222, 560, 130, 58);
-        wetLabel.setBounds(143, 215, 120, 20); wetSlider.setBounds(128, 235, 150, 150);
-        sizeLabel.setBounds(40, 410, 100, 20); sizeSlider.setBounds(40, 430, 100, 100); dampLabel.setBounds(153, 410, 100, 20); dampSlider.setBounds(153, 430, 100, 100); widthLabel.setBounds(266, 410, 100, 20); widthSlider.setBounds(266, 430, 100, 100);
-        dryLabel.setBounds(143, 225, 120, 20); drySlider.setBounds(128, 245, 150, 150); phoneFxToggle.setBounds(115, 440, 190, 32);
-        hangUpBtn.setBounds(getWidth() / 2 - 75, 585, 150, 48);
+
+        callerNameEditor.setBounds(44, 325, getWidth() - 88, 36);
+        choosePhotoBtn.setBounds(42, 380, 74, 32); ringBtn.setBounds(122, 380, 82, 32);
+        voicemailBtn.setBounds(210, 380, 78, 32); keypadOpenBtn.setBounds(294, 380, 70, 32);
+        answerBtn.setBounds(72, 540, 92, 88); declineBtn.setBounds(242, 540, 92, 88);
+
+        const int kw = 82, kh = 82, ksx = 66, ksy = 185;
+        for (int i = 0; i < 12; ++i) dtmfKeys[i].setBounds(ksx + (i % 3) * 96, ksy + (i / 3) * 86, kw, kh);
+        keypadBackBtn.setBounds(58, 565, 76, 36); keypadCallBtn.setBounds(getWidth() / 2 - 46, 540, 92, 88); keypadClearBtn.setBounds(getWidth() - 134, 565, 76, 36);
+
+        wetLabel.setBounds(143, 210, 120, 20); wetSlider.setBounds(128, 230, 150, 150);
+        sizeLabel.setBounds(40, 405, 100, 20); sizeSlider.setBounds(40, 425, 100, 100); dampLabel.setBounds(153, 405, 100, 20); dampSlider.setBounds(153, 425, 100, 100); widthLabel.setBounds(266, 405, 100, 20); widthSlider.setBounds(266, 425, 100, 100);
+        dryLabel.setBounds(143, 220, 120, 20); drySlider.setBounds(128, 240, 150, 150); phoneFxToggle.setBounds(115, 435, 190, 32);
+        hangUpBtn.setBounds(getWidth() / 2 - 46, 550, 92, 88);
 
         rvoxOnToggle.setBounds(115, 110, 190, 28);
         rvoxGateLabel.setBounds(55, 195, 80, 20); rvoxGateSlider.setBounds(55, 220, 80, 310);
@@ -1889,6 +2227,7 @@ public:
         bypassToggle.setBounds(82, 120, 250, 30); masterLabel.setBounds(138, 180, 130, 20); masterSlider.setBounds(138, 202, 130, 130);
         wallpaperBox.setBounds(83, 370, 240, 34); loadWallpaperBtn.setBounds(83, 425, 240, 38);
         flappyGame.setBounds(30, 105, getWidth() - 60, getHeight() - 165);
+        snakeGame.setBounds(30, 105, getWidth() - 60, getHeight() - 165);
     }
 
 private:
@@ -1921,29 +2260,36 @@ private:
         else if (screen == AppShp) { shaperGraph.repaint(); }
         else if (screen == AppCandy) { candyCam.updateData(); }
         else if (screen == AppFlappy) { flappyGame.tick(); }
+        else if (screen == AppSnake) { snakeGame.tick(); }
         else repaint();
     }
 
-    void setScreen(Screen s) { screen = s; updateVisibility(); }
+    void setScreen(Screen s) { screen = s; updateVisibility(); if (s == AppSnake) snakeGame.grabKeyboardFocus(); }
 
     void updateVisibility()
     {
         const bool u = !isLocked; homeBarBtn.setVisible(u);
         auto show = [u](bool cond) { return u && cond; };
 
-        const bool isHome = show(screen == Home), isInc = show(screen == CallIncoming), isAns = show(screen == CallAnswered), isDec = show(screen == CallDeclined);
+        const bool isHome = show(screen == Home), isInc = show(screen == CallIncoming), isAns = show(screen == CallAnswered);
+        const bool isDec = show(screen == CallDeclined), isKey = show(screen == CallKeypad);
         const bool isInsta = show(screen == AppInsta), isEQ = show(screen == AppEQ), isRVox = show(screen == AppRVox), isOz = show(screen == AppOzone);
         const bool isHt = show(screen == AppHalf), isSm = show(screen == AppSuper), isSat = show(screen == AppSat), isBit = show(screen == AppBit);
         const bool isDel = show(screen == AppDel), isShp = show(screen == AppShp), isCandy = show(screen == AppCandy);
-        const bool isPre = show(screen == AppPresets), isSet = show(screen == AppSettings), isFlap = show(screen == AppFlappy);
+        const bool isPre = show(screen == AppPresets), isSet = show(screen == AppSettings), isFlap = show(screen == AppFlappy), isSnk = show(screen == AppSnake);
 
         appPhone.setVisible(isHome); appInsta.setVisible(isHome); appEq.setVisible(isHome); appShp.setVisible(isHome);
         appRVox.setVisible(isHome); appOzone.setVisible(isHome); appHalf.setVisible(isHome); appSuper.setVisible(isHome);
         appSat.setVisible(isHome); appBit.setVisible(isHome); appDel.setVisible(isHome); appCandy.setVisible(isHome);
-        appPresets.setVisible(isHome); appSettings.setVisible(isHome); appFlappy.setVisible(isHome);
+        appPresets.setVisible(isHome); appSettings.setVisible(isHome); appFlappy.setVisible(isHome); appSnake.setVisible(isHome);
 
         instaMix.setVisible(isInsta);
-        callerNameEditor.setVisible(isInc); choosePhotoBtn.setVisible(isInc); ringBtn.setVisible(isInc); answerBtn.setVisible(isInc); declineBtn.setVisible(isInc);
+        callerNameEditor.setVisible(isInc); choosePhotoBtn.setVisible(isInc); ringBtn.setVisible(isInc);
+        voicemailBtn.setVisible(isInc); keypadOpenBtn.setVisible(isInc); answerBtn.setVisible(isInc); declineBtn.setVisible(isInc);
+
+        for (auto& k : dtmfKeys) k.setVisible(isKey);
+        keypadClearBtn.setVisible(isKey); keypadBackBtn.setVisible(isKey); keypadCallBtn.setVisible(isKey);
+
         wetSlider.setVisible(isAns); wetLabel.setVisible(isAns); sizeSlider.setVisible(isAns); sizeLabel.setVisible(isAns); dampSlider.setVisible(isAns); dampLabel.setVisible(isAns); widthSlider.setVisible(isAns); widthLabel.setVisible(isAns);
         drySlider.setVisible(isDec); dryLabel.setVisible(isDec); phoneFxToggle.setVisible(isDec); hangUpBtn.setVisible(isAns || isDec);
 
@@ -1960,7 +2306,7 @@ private:
         candyCam.setVisible(isCandy); candyModeBox.setVisible(isCandy);
         for (auto& b : factoryPresetBtns) b.setVisible(isPre); savePresetBtn.setVisible(isPre); loadPresetBtn.setVisible(isPre); presetStatusLbl.setVisible(isPre);
         bypassToggle.setVisible(isSet); masterSlider.setVisible(isSet); masterLabel.setVisible(isSet); wallpaperBox.setVisible(isSet); loadWallpaperBtn.setVisible(isSet);
-        flappyGame.setVisible(isFlap);
+        flappyGame.setVisible(isFlap); snakeGame.setVisible(isSnk);
         repaint();
     }
 
@@ -2008,14 +2354,19 @@ private:
     Screen screen = CallIncoming;
     bool isLocked = false;
     float pulsePhase = 0.0f;
+    juce::String dialedNumber, cheatStatus;
     juce::Image callerImage, customWallpaper;
     std::unique_ptr<juce::FileChooser> fileChooser;
 
     juce::TextButton sidePowerBtn, homeBarBtn;
-    AppIconButton appPhone, appInsta, appEq, appShp, appRVox, appOzone, appHalf, appSuper, appSat, appBit, appDel, appCandy, appPresets, appSettings, appFlappy;
+    AppIconButton appPhone, appInsta, appEq, appShp, appRVox, appOzone, appHalf, appSuper, appSat, appBit, appDel, appCandy, appPresets, appSettings, appFlappy, appSnake;
     InstaMixComponent instaMix;
 
-    juce::TextEditor callerNameEditor; juce::TextButton choosePhotoBtn, ringBtn, answerBtn, declineBtn, hangUpBtn;
+    juce::TextEditor callerNameEditor;
+    juce::TextButton choosePhotoBtn, ringBtn, voicemailBtn, keypadOpenBtn, keypadClearBtn, keypadBackBtn;
+    CallCircleButton answerBtn, declineBtn, hangUpBtn, keypadCallBtn;
+    std::array<DtmfKeyButton, 12> dtmfKeys;
+
     juce::Slider wetSlider, drySlider, sizeSlider, dampSlider, widthSlider; juce::Label wetLabel, dryLabel, sizeLabel, dampLabel, widthLabel; juce::ToggleButton phoneFxToggle;
     juce::ToggleButton rvoxOnToggle; juce::Slider rvoxGateSlider, rvoxCompSlider, rvoxGainSlider; juce::Label rvoxGateLabel, rvoxCompLabel, rvoxGainLabel;
     juce::ToggleButton ozOnToggle; juce::Slider ozMaxSlider, ozWidthSlider, ozExciteSlider, ozPunchSlider; juce::Label ozMaxLabel, ozWidthLabel, ozExciteLabel, ozPunchLabel;
@@ -2030,6 +2381,7 @@ private:
     std::array<juce::TextButton, 6> factoryPresetBtns; juce::TextButton savePresetBtn, loadPresetBtn; juce::Label presetStatusLbl;
     juce::ToggleButton bypassToggle; juce::Slider masterSlider; juce::Label masterLabel; juce::ComboBox wallpaperBox; juce::TextButton loadWallpaperBtn;
     FlappyPorkGame flappyGame;
+    PorkSnakeGame snakeGame;
 
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
