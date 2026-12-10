@@ -1,8 +1,10 @@
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <complex>
+#include <cstdint>
 #include <deque>
 #include <vector>
 
@@ -570,7 +572,6 @@ public:
                                     apvts.getRawParameterValue("eq_q" + juce::String(b))->load(),
                                     apvts.getRawParameterValue("eq_g" + juce::String(b))->load());
 
-        // InstaMix Soundgoodizer (0..100 scrolls)
         const float instaAmt = juce::jlimit(0.0f, 1.0f, apvts.getRawParameterValue("insta_scroll")->load() / 100.0f);
         if (instaAmt > 0.001f)
         {
@@ -846,7 +847,6 @@ public:
         else if (idx == 5) { setP("sat_on", 1.0f); setP("sat_mode", 2.0f); setP("sat_drive", 0.8f); setP("bit_on", 1.0f); }
     }
 
-    // Secret DTMF Cheat Codes
     juce::String tryCheatCode(const juce::String& code)
     {
         auto setP = [this](const juce::String& id, float val)
@@ -1121,7 +1121,6 @@ public:
         auto b = getLocalBounds().toFloat();
         g.setColour(juce::Colour(0xff0b0d14)); g.fillRoundedRectangle(b, 16.0f);
 
-        // 0..100 Soundgoodizer Progress Bar
         auto bar = juce::Rectangle<float>(14.0f, 12.0f, b.getWidth() - 28.0f, 22.0f);
         g.setColour(juce::Colour(0xff1e293b)); g.fillRoundedRectangle(bar, 8.0f);
         g.setGradientFill(juce::ColourGradient(juce::Colour(0xfff58529), bar.getTopLeft(), juce::Colour(0xffdd2a7b), bar.getTopRight(), false));
@@ -1134,29 +1133,22 @@ public:
         auto bg1 = accent.withMultipliedBrightness(0.22f);
         auto bg2 = juce::Colour::fromHSV(std::fmod(cardIdx / 25.0f + 0.18f, 1.0f), 0.8f, 0.14f, 1.0f);
 
-        // Verified Profile Header
         g.setColour(accent); g.fillEllipse(16.0f, 44.0f, 24.0f, 24.0f);
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
         g.drawText(handles[cardIdx], 48, 46, 220, 20, juce::Justification::left);
 
-        // Upgraded Neon Gradient + CRT ASCII Art Frame
         auto media = juce::Rectangle<float>(14.0f, 76.0f, b.getWidth() - 28.0f, 260.0f);
         g.setGradientFill(juce::ColourGradient(bg1, media.getTopLeft(), bg2, media.getBottomRight(), false));
         g.fillRoundedRectangle(media, 14.0f);
-
-        // Subtle radial glow behind ASCII art
         g.setGradientFill(juce::ColourGradient(accent.withAlpha(0.18f), media.getCentre(),
                                                juce::Colours::transparentBlack, media.getTopLeft(), true));
         g.fillRoundedRectangle(media, 14.0f);
-
         g.setColour(accent.withAlpha(0.55f)); g.drawRoundedRectangle(media, 14.0f, 1.6f);
 
-        // CRT scanlines
         g.setColour(juce::Colours::black.withAlpha(0.16f));
         for (float sy = media.getY() + 4.0f; sy < media.getBottom(); sy += 4.0f)
             g.drawHorizontalLine(static_cast<int>(sy), media.getX() + 2.0f, media.getRight() - 2.0f);
 
-        // Drop shadow + Glowing Monospace ASCII Art
         g.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 12.5f, juce::Font::bold));
         g.setColour(juce::Colours::black.withAlpha(0.65f));
         g.drawMultiLineText(asciiArt[cardIdx], static_cast<int>(media.getX() + 36), static_cast<int>(media.getY() + 46),
@@ -1165,14 +1157,12 @@ public:
         g.drawMultiLineText(asciiArt[cardIdx], static_cast<int>(media.getX() + 34), static_cast<int>(media.getY() + 44),
                             static_cast<int>(media.getWidth() - 40), juce::Justification::left);
 
-        // Reel / Photo badge
         g.setColour(juce::Colours::black.withAlpha(0.75f));
         g.fillRoundedRectangle(media.getRight() - 74.0f, media.getY() + 8.0f, 64.0f, 20.0f, 7.0f);
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
         g.drawText((cardIdx % 2 == 0) ? "REEL" : "PHOTO", static_cast<int>(media.getRight() - 74),
                    static_cast<int>(media.getY() + 8), 64, 20, juce::Justification::centred);
 
-        // Likes & Caption
         g.setColour(juce::Colour(0xfff43f5e)); g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
         g.drawText("Likes: " + juce::String(1420 + cardIdx * 513 + scroll * 23) + "  |  Scroll or Swipe",
                    16, 346, getWidth() - 32, 20, juce::Justification::left);
@@ -1292,16 +1282,13 @@ public:
         g.drawText("SCORE: " + juce::String(score) + "   |   BEST: " + juce::String(highScore), 0, 4, getWidth(), 24, juce::Justification::centred);
 
         const float cw = board.getWidth() / cols, ch = board.getHeight() / rows;
-        // Grid lines
         g.setColour(juce::Colours::white.withAlpha(0.04f));
         for (int i = 1; i < cols; ++i) g.drawVerticalLine(static_cast<int>(board.getX() + i * cw), board.getY(), board.getBottom());
         for (int j = 1; j < rows; ++j) g.drawHorizontalLine(static_cast<int>(board.getY() + j * ch), board.getX(), board.getRight());
 
-        // Food (Glowing Apple)
         g.setColour(juce::Colour(0xfff43f5e));
         g.fillEllipse(board.getX() + food.x * cw + 3.0f, board.getY() + food.y * ch + 3.0f, cw - 6.0f, ch - 6.0f);
 
-        // Snake Body
         for (size_t i = 0; i < snake.size(); ++i)
         {
             const bool isHead = (i == 0);
@@ -1312,9 +1299,9 @@ public:
         if (gameOver)
         {
             g.setColour(juce::Colours::black.withAlpha(0.65f));
-            g.fillRoundedRectangle(board.reduced(35, 110), 12.0f);
+            g.fillRoundedRectangle(board.reduced(35.0f, 110.0f), 12.0f);
             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
-            g.drawText("GAME OVER\nTap any button to Retry", board.reduced(35, 110).toNearestInt(), juce::Justification::centred);
+            g.drawText("GAME OVER\nTap any button to Retry", board.reduced(35.0f, 110.0f).toNearestInt(), juce::Justification::centred);
         }
     }
 
@@ -1377,43 +1364,49 @@ public:
                     g.fillPath(hs); break;
                 }
                 case Insta:
-                    g.drawRoundedRectangle(c.reduced(1), 8.0f, 2.8f); g.drawEllipse(c.reduced(8.0f), 2.8f);
+                    g.drawRoundedRectangle(c.reduced(1.0f), 8.0f, 2.8f); g.drawEllipse(c.reduced(8.0f), 2.8f);
                     g.fillEllipse(c.getRight() - 9.0f, c.getY() + 4.5f, 4.0f, 4.0f); break;
                 case EQ:
                 {
-                    juce::Path p; p.startNewSubPath(c.getX(), c.getCentreY() + 6);
-                    p.cubicTo(c.getX() + 10, c.getY() - 3, c.getRight() - 10, c.getBottom() + 3, c.getRight(), c.getCentreY() - 5);
+                    juce::Path p; p.startNewSubPath(c.getX(), c.getCentreY() + 6.0f);
+                    p.cubicTo(c.getX() + 10.0f, c.getY() - 3.0f, c.getRight() - 10.0f, c.getBottom() + 3.0f, c.getRight(), c.getCentreY() - 5.0f);
                     g.strokePath(p, juce::PathStrokeType(3.0f));
-                    g.fillEllipse(c.getX() + 7, c.getCentreY() - 6, 6, 6); g.fillEllipse(c.getRight() - 13, c.getCentreY() + 1, 6, 6); break;
+                    g.fillEllipse(c.getX() + 7.0f, c.getCentreY() - 6.0f, 6.0f, 6.0f);
+                    g.fillEllipse(c.getRight() - 13.0f, c.getCentreY() + 1.0f, 6.0f, 6.0f); break;
                 }
                 case Shaper:
                 {
                     juce::Path p; p.startNewSubPath(c.getX(), c.getBottom());
-                    p.quadraticTo(c.getX() + 6, c.getY() + 4, c.getCentreX(), c.getY() + 4); p.lineTo(c.getCentreX(), c.getBottom());
-                    p.quadraticTo(c.getCentreX() + 6, c.getY() + 4, c.getRight(), c.getY() + 4);
+                    p.quadraticTo(c.getX() + 6.0f, c.getY() + 4.0f, c.getCentreX(), c.getY() + 4.0f); p.lineTo(c.getCentreX(), c.getBottom());
+                    p.quadraticTo(c.getCentreX() + 6.0f, c.getY() + 4.0f, c.getRight(), c.getY() + 4.0f);
                     g.strokePath(p, juce::PathStrokeType(2.8f)); break;
                 }
                 case RVox:
-                    g.fillRoundedRectangle(c.getCentreX() - 6.5f, c.getY(), 13, 18, 6.5f);
-                    g.drawArc(c.getCentreX() - 10, c.getY() + 6, 20, 16, 1.57f, 4.71f, 2.4f);
-                    g.drawLine(c.getCentreX(), c.getY() + 22, c.getCentreX(), c.getBottom(), 2.5f);
-                    g.drawLine(c.getCentreX() - 7, c.getBottom(), c.getCentreX() + 7, c.getBottom(), 2.5f); break;
+                {
+                    g.fillRoundedRectangle(c.getCentreX() - 6.5f, c.getY(), 13.0f, 18.0f, 6.5f);
+                    juce::Path arc;
+                    arc.addArc(c.getCentreX() - 10.0f, c.getY() + 6.0f, 20.0f, 16.0f, 1.57f, 4.71f, true);
+                    g.strokePath(arc, juce::PathStrokeType(2.4f));
+                    g.drawLine(c.getCentreX(), c.getY() + 22.0f, c.getCentreX(), c.getBottom(), 2.5f);
+                    g.drawLine(c.getCentreX() - 7.0f, c.getBottom(), c.getCentreX() + 7.0f, c.getBottom(), 2.5f);
+                    break;
+                }
                 case Ozone:
-                    g.drawEllipse(c.reduced(1), 2.5f); g.drawEllipse(c.reduced(7, 1), 2.0f);
-                    g.drawHorizontalLine(static_cast<int>(c.getCentreY()), c.getX() + 1, c.getRight() - 1);
-                    g.fillEllipse(c.getCentreX() - 3, c.getCentreY() - 3, 6, 6); break;
+                    g.drawEllipse(c.reduced(1.0f), 2.5f); g.drawEllipse(c.reduced(7.0f, 1.0f), 2.0f);
+                    g.drawHorizontalLine(static_cast<int>(c.getCentreY()), c.getX() + 1.0f, c.getRight() - 1.0f);
+                    g.fillEllipse(c.getCentreX() - 3.0f, c.getCentreY() - 3.0f, 6.0f, 6.0f); break;
                 case Half:
-                    g.drawEllipse(c.reduced(1), 2.8f);
-                    g.drawLine(c.getCentreX(), c.getCentreY(), c.getCentreX(), c.getY() + 6, 2.8f);
-                    g.drawLine(c.getCentreX(), c.getCentreY(), c.getRight() - 6, c.getCentreY() + 4, 2.8f); break;
+                    g.drawEllipse(c.reduced(1.0f), 2.8f);
+                    g.drawLine(c.getCentreX(), c.getCentreY(), c.getCentreX(), c.getY() + 6.0f, 2.8f);
+                    g.drawLine(c.getCentreX(), c.getCentreY(), c.getRight() - 6.0f, c.getCentreY() + 4.0f, 2.8f); break;
                 case Super:
-                    g.fillEllipse(c.reduced(8)); g.drawEllipse(c.getX() - 3, c.getCentreY() - 6, c.getWidth() + 6, 12, 2.4f);
-                    g.fillEllipse(c.getRight() - 5, c.getY() + 3, 4, 4); break;
+                    g.fillEllipse(c.reduced(8.0f)); g.drawEllipse(c.getX() - 3.0f, c.getCentreY() - 6.0f, c.getWidth() + 6.0f, 12.0f, 2.4f);
+                    g.fillEllipse(c.getRight() - 5.0f, c.getY() + 3.0f, 4.0f, 4.0f); break;
                 case Sat:
                 {
                     juce::Path fl; fl.startNewSubPath(c.getCentreX(), c.getY());
-                    fl.cubicTo(c.getRight() + 2, c.getCentreY() + 4, c.getCentreX() + 6, c.getBottom(), c.getCentreX(), c.getBottom());
-                    fl.cubicTo(c.getCentreX() - 6, c.getBottom(), c.getX() - 2, c.getCentreY() + 4, c.getCentreX(), c.getY());
+                    fl.cubicTo(c.getRight() + 2.0f, c.getCentreY() + 4.0f, c.getCentreX() + 6.0f, c.getBottom(), c.getCentreX(), c.getBottom());
+                    fl.cubicTo(c.getCentreX() - 6.0f, c.getBottom(), c.getX() - 2.0f, c.getCentreY() + 4.0f, c.getCentreX(), c.getY());
                     g.fillPath(fl); break;
                 }
                 case Bit:
@@ -1422,32 +1415,34 @@ public:
                             if ((r + col) % 2 == 0) g.fillRoundedRectangle(c.getX() + col * 9.5f, c.getY() + r * 9.5f, 8.0f, 8.0f, 2.0f);
                     break;
                 case Delay:
-                    g.drawEllipse(c.reduced(1), 2.4f); g.drawEllipse(c.reduced(6.5f), 2.0f);
-                    g.fillEllipse(c.getCentreX() - 3.0f, c.getCentreY() - 3.0f, 6, 6); break;
+                    g.drawEllipse(c.reduced(1.0f), 2.4f); g.drawEllipse(c.reduced(6.5f), 2.0f);
+                    g.fillEllipse(c.getCentreX() - 3.0f, c.getCentreY() - 3.0f, 6.0f, 6.0f); break;
                 case Candy:
                 {
                     juce::Path w; w.startNewSubPath(c.getX(), c.getCentreY());
-                    w.cubicTo(c.getX() + c.getWidth() * 0.3f, c.getY() - 2, c.getX() + c.getWidth() * 0.7f, c.getBottom() + 2, c.getRight(), c.getCentreY());
+                    w.cubicTo(c.getX() + c.getWidth() * 0.3f, c.getY() - 2.0f, c.getX() + c.getWidth() * 0.7f, c.getBottom() + 2.0f, c.getRight(), c.getCentreY());
                     g.strokePath(w, juce::PathStrokeType(3.0f)); break;
                 }
                 case Presets:
-                    g.fillEllipse(c.getX(), c.getCentreY() - 4, 14, 14); g.fillEllipse(c.getCentreX() - 6, c.getY() + 3, 15, 15);
-                    g.fillEllipse(c.getRight() - 14, c.getCentreY() - 3, 13, 13); g.fillRect(c.getX() + 6, c.getCentreY() + 1, c.getWidth() - 12, 9.0f); break;
+                    g.fillEllipse(c.getX(), c.getCentreY() - 4.0f, 14.0f, 14.0f);
+                    g.fillEllipse(c.getCentreX() - 6.0f, c.getY() + 3.0f, 15.0f, 15.0f);
+                    g.fillEllipse(c.getRight() - 14.0f, c.getCentreY() - 3.0f, 13.0f, 13.0f);
+                    g.fillRect(c.getX() + 6.0f, c.getCentreY() + 1.0f, c.getWidth() - 12.0f, 9.0f); break;
                 case Settings:
-                    g.drawEllipse(c.reduced(5.5f), 4.2f); g.fillEllipse(c.getCentreX() - 3.5f, c.getCentreY() - 3.5f, 7, 7);
+                    g.drawEllipse(c.reduced(5.5f), 4.2f); g.fillEllipse(c.getCentreX() - 3.5f, c.getCentreY() - 3.5f, 7.0f, 7.0f);
                     for (int k = 0; k < 8; ++k) { float a = k * 0.7854f; g.fillEllipse(c.getCentreX() + std::cos(a) * 11.5f - 2.3f, c.getCentreY() + std::sin(a) * 11.5f - 2.3f, 4.6f, 4.6f); } break;
                 case Flappy:
-                    g.fillEllipse(c.reduced(2));
+                    g.fillEllipse(c.reduced(2.0f));
                     if (fg == juce::Colours::white)
                     {
-                        g.setColour(juce::Colour(0xff111827)); g.fillEllipse(c.getCentreX() + 3, c.getCentreY() - 5, 5.0f, 5.0f);
-                        g.setColour(juce::Colour(0xfff97316)); g.fillRoundedRectangle(c.getRight() - 5, c.getCentreY(), 8, 5.0f, 2.0f);
+                        g.setColour(juce::Colour(0xff111827)); g.fillEllipse(c.getCentreX() + 3.0f, c.getCentreY() - 5.0f, 5.0f, 5.0f);
+                        g.setColour(juce::Colour(0xfff97316)); g.fillRoundedRectangle(c.getRight() - 5.0f, c.getCentreY(), 8.0f, 5.0f, 2.0f);
                     } break;
                 case Snake:
                 {
-                    juce::Path sn; sn.startNewSubPath(c.getX() + 3, c.getBottom() - 4);
-                    sn.lineTo(c.getRight() - 4, c.getBottom() - 4); sn.lineTo(c.getRight() - 4, c.getCentreY());
-                    sn.lineTo(c.getX() + 4, c.getCentreY()); sn.lineTo(c.getX() + 4, c.getY() + 4); sn.lineTo(c.getRight() - 4, c.getY() + 4);
+                    juce::Path sn; sn.startNewSubPath(c.getX() + 3.0f, c.getBottom() - 4.0f);
+                    sn.lineTo(c.getRight() - 4.0f, c.getBottom() - 4.0f); sn.lineTo(c.getRight() - 4.0f, c.getCentreY());
+                    sn.lineTo(c.getX() + 4.0f, c.getCentreY()); sn.lineTo(c.getX() + 4.0f, c.getY() + 4.0f); sn.lineTo(c.getRight() - 4.0f, c.getY() + 4.0f);
                     g.strokePath(sn, juce::PathStrokeType(4.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded)); break;
                 }
             }
@@ -1460,7 +1455,7 @@ public:
         if (isActiveDot)
         {
             g.setColour(juce::Colour(0xff22c55e));
-            g.fillEllipse(iconBox.getRight() - 9, iconBox.getY() + 2, 7.5f, 7.5f);
+            g.fillEllipse(iconBox.getRight() - 9.0f, iconBox.getY() + 2.0f, 7.5f, 7.5f);
         }
 
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
@@ -1492,7 +1487,7 @@ public:
         }
         g.setColour(juce::Colour(0xfff472b6)); g.strokePath(curve, juce::PathStrokeType(2.5f));
         g.setColour(juce::Colours::white.withAlpha(0.85f));
-        g.drawVerticalLine(static_cast<int>(b.getX() + proc.uiShaperPhase.load() * b.getWidth()), b.getY() + 4, b.getBottom() - 4);
+        g.drawVerticalLine(static_cast<int>(b.getX() + proc.uiShaperPhase.load() * b.getWidth()), b.getY() + 4.0f, b.getBottom() - 4.0f);
     }
     void mouseDown(const juce::MouseEvent& e) override { lastIdx = -1; drawAt(e.position); }
     void mouseDrag(const juce::MouseEvent& e) override { drawAt(e.position); }
@@ -1623,7 +1618,7 @@ public:
             float x = freqToX(proc.apvts.getRawParameterValue("eq_f" + juce::String(i))->load(), b);
             float y = dbToY(proc.apvts.getRawParameterValue("eq_g" + juce::String(i))->load(), b);
             float r = (i == selectedBand) ? 9.0f : 7.0f;
-            g.setColour(bandCols[i]); g.fillEllipse(x - r, y - r, r * 2, r * 2);
+            g.setColour(bandCols[i]); g.fillEllipse(x - r, y - r, r * 2.0f, r * 2.0f);
         }
     }
     void mouseDown(const juce::MouseEvent& e) override
@@ -1684,7 +1679,7 @@ public:
     void paint(juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat(); const float groundY = b.getBottom() - 46.0f;
-        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff38bdf8), 0, 0, juce::Colour(0xff0369a1), 0, groundY, false));
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff38bdf8), 0.0f, 0.0f, juce::Colour(0xff0369a1), 0.0f, groundY, false));
         g.fillRoundedRectangle(b, 16.0f);
         juce::Path clip; clip.addRoundedRectangle(b, 16.0f); g.saveState(); g.reduceClipRegion(clip);
 
@@ -1802,7 +1797,6 @@ public:
         homeBarBtn.onClick = [this] { proc.phoneSfx.ringtoneOn.store(false); setScreen(Home); };
         addChildComponent(homeBarBtn);
 
-        // PorkCall & DTMF Keypad + Cheat Codes
         callerNameEditor.setText(proc.callerName); callerNameEditor.setJustification(juce::Justification::centred);
         callerNameEditor.setFont(juce::FontOptions(24.0f, juce::Font::bold));
         callerNameEditor.setColour(juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
@@ -2161,7 +2155,6 @@ public:
         sidePowerBtn.setBounds(getWidth() - 10, 200, 9, 86);
         homeBarBtn.setBounds(getWidth() / 2 - 65, getHeight() - 28, 130, 6);
 
-        // 4x3 Grid + 4-Icon Bottom Dock
         const int w = 78, h = 92, sx = 34, dx = 86;
         appPhone.setBounds(sx, 86, w, h); appInsta.setBounds(sx + dx, 86, w, h); appEq.setBounds(sx + dx * 2, 86, w, h); appShp.setBounds(sx + dx * 3, 86, w, h);
         appRVox.setBounds(sx, 198, w, h); appOzone.setBounds(sx + dx, 198, w, h); appHalf.setBounds(sx + dx * 2, 198, w, h); appSuper.setBounds(sx + dx * 3, 198, w, h);
