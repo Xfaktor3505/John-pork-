@@ -15,6 +15,8 @@
 // ==============================================================================
 struct InstaMixProfileState
 {
+    static constexpr int NumFeedCards = 40;
+
     struct PostComment
     {
         juce::String user;
@@ -36,8 +38,8 @@ struct InstaMixProfileState
     juce::String handle = "@trapphone_prod";
     int followers = 12;
     int following = 14;
-    std::array<bool, 25> likedCards {};
-    std::array<bool, 25> followedCards {};
+    std::array<bool, NumFeedCards> likedCards {};
+    std::array<bool, NumFeedCards> followedCards {};
     std::vector<UserPost> posts;
 
     juce::String getFameTierName() const
@@ -62,7 +64,7 @@ struct InstaMixProfileState
         root->setAttribute("following", following);
 
         juce::String likedStr, followedStr;
-        for (int i = 0; i < 25; ++i)
+        for (int i = 0; i < NumFeedCards; ++i)
         {
             likedStr    += likedCards[static_cast<size_t>(i)]    ? "1" : "0";
             followedStr += followedCards[static_cast<size_t>(i)] ? "1" : "0";
@@ -104,7 +106,7 @@ struct InstaMixProfileState
 
         const auto likedStr    = root->getStringAttribute("liked");
         const auto followedStr = root->getStringAttribute("followed");
-        for (int i = 0; i < 25; ++i)
+        for (int i = 0; i < NumFeedCards; ++i)
         {
             likedCards[static_cast<size_t>(i)]    = (i < likedStr.length()    && likedStr[i]    == '1');
             followedCards[static_cast<size_t>(i)] = (i < followedStr.length() && followedStr[i] == '1');
@@ -141,12 +143,13 @@ struct InstaMixProfileState
 };
 
 // ==============================================================================
-// InstaMix Reels (Real MP4 Video Reels + Photos + Profiles + Go Live + One-Shots)
+// InstaMix Reels (Real MP4 Video Reels + Famous Roster + Profiles + Go Live)
 // ==============================================================================
 class InstaMixReelsComponent : public juce::Component,
                                public juce::FileDragAndDropTarget
 {
 public:
+    static constexpr int NumCards = InstaMixProfileState::NumFeedCards;
     enum class View { Feed, CreatorProfile, MyProfile, PostDetail, LiveStream };
 
     struct LiveChatMsg
@@ -180,7 +183,6 @@ public:
     {
         liveWave.fill(0.0f);
 
-        // Top Feed Controls
         loadMediaBtn.setButtonText("+ Media");
         loadMediaBtn.setColour(juce::TextButton::buttonColourId, juce::Colours::black.withAlpha(0.55f));
         loadMediaBtn.onClick = [this] { openMediaPicker(); };
@@ -239,7 +241,6 @@ public:
         };
         addAndMakeVisible(muteBtn);
 
-        // Bottom Navigation Tabs
         auto styleNav = [this](juce::TextButton& b, const juce::String& t)
         {
             b.setButtonText(t);
@@ -256,7 +257,6 @@ public:
         styleNav(navProfileBtn, "Profile");
         navProfileBtn.onClick = [this] { switchView(View::MyProfile, 1.0f); };
 
-        // My Profile Controls
         myHandleEditor.setText(profile.handle, false);
         myHandleEditor.setFont(juce::FontOptions(14.5f, juce::Font::bold));
         myHandleEditor.setColour(juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
@@ -275,7 +275,6 @@ public:
         addOneShotBtn.onClick = [this] { openOneShotPicker(); };
         addChildComponent(addOneShotBtn);
 
-        // Sub-view Controls
         backBtn.setButtonText("< Back");
         backBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1e293b));
         backBtn.onClick = [this]
@@ -332,7 +331,17 @@ public:
         videoPlayer.stopPlayback();
     }
 
-    // Called by Plugin.cpp whenever entering/exiting InstaMix or locking the phone
+    void resetUiAfterReboot()
+    {
+        videoPlayer.setMuted(true);
+        muteBtn.setButtonText("MUTE");
+        muteBtn.setColour(juce::TextButton::buttonColourId, juce::Colours::black.withAlpha(0.65f));
+        modeBtn.setButtonText("A");
+        currentView = View::Feed;
+        updateControlVisibility();
+        repaint();
+    }
+
     void setAppActive(bool active)
     {
         if (isAppOpen == active) return;
@@ -390,7 +399,7 @@ public:
                 const int vGain = 12 + rng.nextInt(35) + (profile.followers / 25);
                 post.views += vGain;
                 post.likes += std::max(1, vGain / 6);
-                if (post.comments.size() < 12 && rng.nextInt(100) < 28)
+                if (post.comments.size() < 12 && rng.nextInt(100) < 32)
                     addCelebrityCommentToPost(post);
             }
         }
@@ -406,7 +415,6 @@ public:
         repaint();
     }
 
-    // --- Drag and Drop Videos (MP4/MOV), Photos (PNG/JPG), or One-Shots (WAV/MP3) ---
     bool isInterestedInFileDrag(const juce::StringArray& files) override
     {
         for (const auto& f : files)
@@ -496,16 +504,16 @@ public:
         {
             if (fetchScopeMono) fetchScopeMono(liveWave.data(), static_cast<int>(liveWave.size()));
             liveChatTimer += 1.0f / 30.0f;
-            if (liveChatTimer >= 1.35f)
+            if (liveChatTimer >= 1.25f)
             {
                 liveChatTimer = 0.0f;
                 pushLiveChatMessage(pk > 0.12f);
-                const int targetViewers = std::max(8, profile.followers / 18 + 12);
+                const int targetViewers = std::max(14, profile.followers / 16 + 18);
                 const int jitter = juce::Random::getSystemRandom().nextInt(std::max(4, targetViewers / 4)) - (targetViewers / 8);
                 liveViewers = std::max(5, targetViewers + jitter);
-                profile.gainFollowers(std::max(2, liveViewers / 15));
+                profile.gainFollowers(std::max(2, liveViewers / 14));
             }
-            if (juce::Random::getSystemRandom().nextInt(100) < (pk > 0.08f ? 42 : 16))
+            if (juce::Random::getSystemRandom().nextInt(100) < (pk > 0.08f ? 44 : 18))
             {
                 auto& r = juce::Random::getSystemRandom();
                 liveHearts.push_back({ static_cast<float>(getWidth() - 28 - r.nextInt(26)),
@@ -564,11 +572,11 @@ public:
 
         if (currentView == View::Feed)
         {
-            const int cardIdx = getCurrentScroll() % 25;
+            const int cardIdx = getCurrentScroll() % NumCards;
             auto heartBox = juce::Rectangle<float>(w - 52.0f, h - 290.0f, 44.0f, 44.0f);
             if (heartBox.contains(e.position)) { toggleLikeCard(cardIdx, e.position); return; }
 
-            auto followBox = juce::Rectangle<float>(164.0f, h - 122.0f, 62.0f, 22.0f);
+            auto followBox = juce::Rectangle<float>(178.0f, h - 122.0f, 62.0f, 22.0f);
             if (followBox.contains(e.position))
             {
                 auto& f = profile.followedCards[static_cast<size_t>(cardIdx)];
@@ -578,7 +586,7 @@ public:
                 return;
             }
 
-            auto creatorHit = juce::Rectangle<float>(10.0f, h - 126.0f, 152.0f, 32.0f);
+            auto creatorHit = juce::Rectangle<float>(10.0f, h - 126.0f, 166.0f, 32.0f);
             if (creatorHit.contains(e.position))
             {
                 viewingCreatorIdx = cardIdx;
@@ -594,7 +602,7 @@ public:
                 auto r = juce::Rectangle<float>(12.0f + (i % 3) * (cellW + 6.0f), gridTop + (i / 3) * (cellH + 6.0f), cellW, cellH);
                 if (r.contains(e.position))
                 {
-                    setScroll((viewingCreatorIdx + i) % 25);
+                    setScroll((viewingCreatorIdx + i) % NumCards);
                     switchView(View::Feed, -1.0f);
                     return;
                 }
@@ -626,7 +634,7 @@ public:
     void mouseDoubleClick(const juce::MouseEvent& e) override
     {
         if (currentView != View::Feed) return;
-        toggleLikeCard(getCurrentScroll() % 25, e.position, true);
+        toggleLikeCard(getCurrentScroll() % NumCards, e.position, true);
     }
 
     void mouseUp(const juce::MouseEvent& e) override
@@ -894,23 +902,27 @@ private:
     void addCelebrityCommentToPost(InstaMixProfileState::UserPost& post)
     {
         auto& rng = juce::Random::getSystemRandom();
-        static const char* comments[12] = {
+        static const char* comments[20] = {
             "This one-shot goes crazy!! Send the kit!", "Bro layered this with TrapQ4 for sure",
-            "Instant placement material right here", "Need this 808 in my next album",
-            "How is the transient this clean??", "Chat clip this one-shot rn",
+            "Instant placement material right here", "Need this 808 on the next album asap",
+            "How is the transient this clean??", "Chat clip this one-shot rn!!",
             "Put some HalfBaked on this and it's over", "Fire sound design fr",
-            "Drop the drumkit link immediately", "Mix is hitting stupid hard",
-            "W one-shot W producer", "That punch is insane on monitors"
+            "Drop the drumkit link immediately", "Mix is hitting stupid hard on monitors",
+            "W one-shot W producer", "Check your DMs we locking in tonight",
+            "Wait this sounds like a #1 record", "Play this on stream right now!!",
+            "Throw OverPork OTT at 30% on this!", "Bro actually broke FL Studio with this",
+            "Send stems to my engineer tonight", "That low-end punch is illegal",
+            "Certified platinum bounce right here", "We gotta cook a tape using only this"
         };
         auto [name, verified] = pickChatterForFame(rng);
-        post.comments.push_back({ name, comments[rng.nextInt(12)], verified });
+        post.comments.push_back({ name, comments[rng.nextInt(20)], verified });
     }
 
     void startLiveStream()
     {
         liveChat.clear();
         liveHearts.clear();
-        liveViewers = std::max(12, profile.followers / 18 + 15);
+        liveViewers = std::max(18, profile.followers / 16 + 22);
         liveChatTimer = 0.0f;
         pushLiveChatMessage(true);
         pushLiveChatMessage(false);
@@ -919,17 +931,40 @@ private:
 
     std::pair<juce::String, bool> pickChatterForFame(juce::Random& rng) const
     {
-        static const char* tier0[6] = { "bedroom_beats99", "fl_rookie24", "lofi_kid", "typebeat_lurker", "dorm_producer", "beat_collector" };
-        static const char* tier1[6] = { "nickmira_vibes", "cymatics_lab", "synth_sensei", "808_plug", "mix_intern", "trap_cookup" };
-        static const char* tier2[6] = { "kennybeats", "nickmira", "bnyx", "f1lthy", "plaqueboymax", "agent00" };
-        static const char* tier3[6] = { "metroboomin", "pierrebourne", "wheezy", "kaicenat", "ishowspeed", "southside" };
-        static const char* tier4[6] = { "timbaland", "mikedean", "pharrell", "taykeith", "metroboomin", "kaicenat" };
+        static const char* tier0[12] = {
+            "bedroom_beats99", "fl_rookie24", "lofi_kid", "typebeat_lurker",
+            "dorm_producer", "beat_collector", "808_plug", "synth_sensei",
+            "plaqueboymax", "nickmira", "kennybeats", "bnyx"
+        };
+        static const char* tier1[14] = {
+            "nickmira", "kennybeats", "bnyx", "f1lthy", "plaqueboymax",
+            "kencarson", "destroylonely", "yeat", "pierrebourne", "chasethemoney",
+            "cymatics_lab", "atljacob", "zaytoven", "tm88"
+        };
+        static const char* tier2[16] = {
+            "metroboomin", "bnyx", "f1lthy", "kennybeats", "nickmira",
+            "plaqueboymax", "agent00", "dukedennis", "jynxzi", "caseoh",
+            "druski", "murdabeatz", "londonondatrack", "tminus", "wondagurl", "mustard"
+        };
+        static const char* tier3[18] = {
+            "metroboomin", "travisscott", "playboicarti", "future", "liluzivert",
+            "youngthug", "21savage", "dontoliver", "asaprocky", "chiefkeef",
+            "babykeem", "pierrebourne", "wheezy", "southside", "taykeith",
+            "kaicenat", "ishowspeed", "druski"
+        };
+        static const char* tier4[20] = {
+            "ye", "kendricklamar", "champagnepapi", "travisscott", "playboicarti",
+            "tylerthecreator", "future", "sza", "theweeknd", "frankocean",
+            "postmalone", "metroboomin", "timbaland", "mikedean", "pharrell",
+            "kaicenat", "ishowspeed", "mrbeast", "alchemist", "hitboy"
+        };
 
-        if (profile.followers >= 1000000 && rng.nextInt(100) < 75) return { tier4[rng.nextInt(6)], true };
-        if (profile.followers >= 100000  && rng.nextInt(100) < 68) return { tier3[rng.nextInt(6)], true };
-        if (profile.followers >= 15000   && rng.nextInt(100) < 60) return { tier2[rng.nextInt(6)], true };
-        if (profile.followers >= 1000    && rng.nextInt(100) < 55) return { tier1[rng.nextInt(6)], false };
-        return { tier0[rng.nextInt(6)], false };
+        if (profile.followers >= 1000000 && rng.nextInt(100) < 88) return { tier4[rng.nextInt(20)], true };
+        if (profile.followers >= 100000  && rng.nextInt(100) < 82) return { tier3[rng.nextInt(18)], true };
+        if (profile.followers >= 15000   && rng.nextInt(100) < 76) return { tier2[rng.nextInt(16)], true };
+        if (profile.followers >= 1000    && rng.nextInt(100) < 70) return { tier1[rng.nextInt(14)], true };
+        const int idx = rng.nextInt(12);
+        return { tier0[idx], idx >= 8 };
     }
 
     void pushLiveChatMessage(bool audioLoud)
@@ -947,48 +982,65 @@ private:
             "Tip: Use GrossPork 1/2 Speed on the hook switch-up!",
             "Tip: Leave -6dB headroom before hitting iMaster Maximizer",
             "Tip: Automate HalfBaked mix on the intro for tension!",
-            "Tip: Roll off super harsh 8kHz sibilance with a narrow Q bell",
+            "Tip: Roll off harsh 8kHz sibilance with a narrow Q bell",
             "Tip: Tune your 808 one-shots to C before laying the pattern",
             "Tip: Layer a short click transient on your kick to cut through",
-            "Tip: Less is more - mute one sound to make the beat breathe",
+            "Tip: Mute one layer during the verse so the hook hits twice as hard",
             "Tip: R-Pork at -6dB GR locks vocals right into the pocket"
         };
-        static const char* hypeMsgs[10] = {
+        static const char* hypeMsgs[16] = {
             "YO THAT OSCILLOSCOPE IS GOING CRAZY!!", "WHOA TURN THIS UP RIGHT NOW",
             "Send me this beat asap!!", "W STREAM W MIX!!", "CHAT SPAM W FOR THIS DROP",
             "Hold on that bounce is actually insane", "Need you in the studio next week fr",
-            "That mix is sounding expensive", "TrapPhone OS really cooking rn", "INSTANT CLASSIC!!"
+            "That mix is sounding expensive", "TrapPhone OS really cooking rn",
+            "INSTANT CLASSIC!!", "Bro just dropped Album of the Year on live",
+            "PULL UP TO ATLANTA WE LOCKING IN", "Play that beat back one more time!!",
+            "Nah the 808s are shaking my whole crib", "10/10 no notes drop it tonight",
+            "This going straight to the top of the charts"
         };
 
         auto [user, verified] = pickChatterForFame(rng);
-        const bool sendTip = !audioLoud || rng.nextInt(100) < 62;
-        const juce::String text = sendTip ? prodTips[rng.nextInt(16)] : hypeMsgs[rng.nextInt(10)];
+        const bool sendTip = !audioLoud || rng.nextInt(100) < 52;
+        const juce::String text = sendTip ? prodTips[rng.nextInt(16)] : hypeMsgs[rng.nextInt(16)];
         liveChat.push_back({ user, text, verified, verified ? juce::Colour(0xff38bdf8) : juce::Colour::fromHSV(rng.nextFloat(), 0.65f, 0.95f, 1.0f) });
         if (liveChat.size() > 7) liveChat.pop_front();
     }
 
     static const char* getCreatorHandle(int idx)
     {
-        static const char* h[25] = {
-            "tony_destructor", "johnpork_beats", "soundgoodizer_daily", "flstudio_gremlin", "808_mafia_intern",
-            "mixbus_crimes", "trap_hihats_247", "ott_at_100pct", "bedroom_grammy", "type_beat_ceo",
-            "clipping_is_warmth", "no_sleep_producers", "synth_wizard99", "sub_bass_cult", "vocal_chain_god",
-            "lofi_potato_fm", "plugin_hoarder", "grossbeat_enjoyer", "mastering_myth", "delay_lama_fan",
-            "midnight_bounce", "stem_dealer", "gain_stage_police", "pork_records", "final_final_v9"
+        static const char* h[NumCards] = {
+            "metroboomin", "travisscott", "playboicarti", "kaicenat", "future",
+            "kendricklamar", "tylerthecreator", "pierrebourne", "bnyx", "f1lthy",
+            "ishowspeed", "plaqueboymax", "mikedean", "pharrell", "timbaland",
+            "liluzivert", "youngthug", "21savage", "dontoliver", "asaprocky",
+            "sza", "theweeknd", "frankocean", "champagnepapi", "ye",
+            "wheezy", "southside", "taykeith", "nickmira", "kennybeats",
+            "chiefkeef", "babykeem", "kencarson", "yeat", "mustard",
+            "druski", "caseoh", "mrbeast", "johnpork_beats", "tony_destructor"
         };
-        return h[idx % 25];
+        return h[idx % NumCards];
+    }
+
+    static bool isCreatorVerified(int idx)
+    {
+        return (idx % NumCards) < 38;
     }
 
     static const char* getCreatorBio(int idx)
     {
-        static const char* bios[5] = {
-            "PS1 grocery store developer & orange enthusiast.",
-            "Official producer memes & mixing hot takes daily.",
-            "808 sound designer | 4 Soundgoodizers on Master.",
-            "3 AM FL Studio sessions | TrapPhone OS ambassador.",
-            "Mixing tips, drum kits & unhinged studio reels."
+        static const char* bios[10] = {
+            "Multi-platinum producer | If Young Metro don't trust you...",
+            "Cactus Jack | Rage synths & stadium 808s.",
+            "Opium | 3 AM studio sessions & distorted guitars.",
+            "Live every night | Chat rating producer beats.",
+            "Executive Producer | Analog synths, tape & mastering.",
+            "Grammy-winning sound designer | TrapPhone OS ambassador.",
+            "4 Soundgoodizers + OTT on the Master Bus.",
+            "Working on Dying | Industrial drums & basslines.",
+            "Sending beats straight from FL Studio since day 1.",
+            "Official creator | Tap Follow for daily studio clips."
         };
-        return bios[idx % 5];
+        return bios[idx % 10];
     }
 
     // ==========================================================================
@@ -997,7 +1049,7 @@ private:
     void paintFeed(juce::Graphics& g, juce::Rectangle<float> b)
     {
         const int scroll = getCurrentScroll();
-        const int cardIdx = scroll % 25;
+        const int cardIdx = scroll % NumCards;
 
         auto media = b.translated(0.0f, slideOffset);
         bool drewRealVideo = false;
@@ -1048,17 +1100,20 @@ private:
     void paintCreatorProfile(juce::Graphics& g, juce::Rectangle<float> b)
     {
         const int idx = viewingCreatorIdx;
-        const auto accent = juce::Colour::fromHSV(idx / 25.0f, 0.8f, 0.92f, 1.0f);
+        const auto accent = juce::Colour::fromHSV(idx / static_cast<float>(NumCards), 0.8f, 0.92f, 1.0f);
 
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(14.5f, juce::Font::bold));
-        g.drawText(getCreatorHandle(idx), 78, 12, static_cast<int>(b.getWidth() - 96), 22, juce::Justification::left);
+        const juce::String hText = juce::String(getCreatorHandle(idx)) + (isCreatorVerified(idx) ? "  [V]" : "");
+        g.drawText(hText, 78, 12, static_cast<int>(b.getWidth() - 96), 22, juce::Justification::left);
 
         g.setGradientFill(juce::ColourGradient(accent, 18.0f, 48.0f, accent.darker(0.5f), 74.0f, 104.0f, false));
         g.fillEllipse(18.0f, 48.0f, 58.0f, 58.0f);
         g.setColour(juce::Colours::white); g.drawEllipse(18.0f, 48.0f, 58.0f, 58.0f, 1.8f);
+        g.setFont(juce::FontOptions(20.0f, juce::Font::bold));
+        g.drawText(juce::String(getCreatorHandle(idx)).substring(0, 2).toUpperCase(), 18, 48, 58, 58, juce::Justification::centred);
 
-        const int cFollowers = 42000 + idx * 19400 + (profile.followedCards[static_cast<size_t>(idx)] ? 1 : 0);
-        const int cFollowing = 118 + (idx * 29) % 450;
+        const int cFollowers = (isCreatorVerified(idx) ? 2400000 : 85000) + idx * 412000 + (profile.followedCards[static_cast<size_t>(idx)] ? 1 : 0);
+        const int cFollowing = 84 + (idx * 37) % 390;
         auto drawStat = [&](float x, const juce::String& num, const juce::String& lbl)
         {
             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(15.0f, juce::Font::bold));
@@ -1066,7 +1121,7 @@ private:
             g.setColour(juce::Colours::white.withAlpha(0.62f)); g.setFont(juce::FontOptions(10.5f));
             g.drawText(lbl, static_cast<int>(x), 76, 76, 14, juce::Justification::centred);
         };
-        drawStat(92.0f, "25", "Reels");
+        drawStat(92.0f, "40", "Reels");
         drawStat(174.0f, formatCount(cFollowers), "Followers");
         drawStat(256.0f, formatCount(cFollowing), "Following");
 
@@ -1081,9 +1136,9 @@ private:
             g.setGradientFill(juce::ColourGradient(col, r.getTopLeft(), col.darker(0.6f), r.getBottomRight(), false));
             g.fillRoundedRectangle(r, 8.0f);
             g.setColour(juce::Colours::white.withAlpha(0.85f)); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-            g.drawText("REEL #" + juce::String((idx + i) % 25 + 1), r.toNearestInt(), juce::Justification::centred);
+            g.drawText("REEL #" + juce::String((idx + i) % NumCards + 1), r.toNearestInt(), juce::Justification::centred);
             g.setFont(juce::FontOptions(9.5f));
-            g.drawText(formatCount(15000 + i * 8400) + " views", r.withTrimmedTop(cellH - 18.0f).toNearestInt(), juce::Justification::centred);
+            g.drawText(formatCount(180000 + i * 94000) + " views", r.withTrimmedTop(cellH - 18.0f).toNearestInt(), juce::Justification::centred);
         }
     }
 
@@ -1140,7 +1195,7 @@ private:
             g.setColour(juce::Colours::white.withAlpha(0.05f)); g.fillRoundedRectangle(box, 14.0f);
             g.setColour(juce::Colours::white.withAlpha(0.16f)); g.drawRoundedRectangle(box, 14.0f, 1.2f);
             g.setColour(juce::Colours::white.withAlpha(0.68f)); g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
-            g.drawText("DRAG & DROP ONE-SHOTS HERE\n(.wav / .mp3 / .aif)\n\nTap posts to audition & gain famous comments!",
+            g.drawText("DRAG & DROP ONE-SHOTS HERE\n(.wav / .mp3 / .aif)\n\nTap posts to audition & get famous comments!",
                        box.toNearestInt(), juce::Justification::centred);
             return;
         }
@@ -1301,35 +1356,10 @@ private:
 
     void drawAnimatedReel(juce::Graphics& g, juce::Rectangle<float> b, int cardIdx)
     {
-        const int scene = (cardIdx == 0) ? 0 : (1 + ((cardIdx - 1) % 6));
-        const auto accent = juce::Colour::fromHSV(std::fmod(cardIdx * 0.11f, 1.0f), 0.82f, 0.96f, 1.0f);
+        const int scene = cardIdx % 4;
+        const auto accent = juce::Colour::fromHSV(std::fmod(cardIdx * 0.09f, 1.0f), 0.82f, 0.96f, 1.0f);
 
         if (scene == 0)
-        {
-            const float hy = b.getY() + b.getHeight() * 0.47f, cx = b.getCentreX();
-            g.setGradientFill(juce::ColourGradient(juce::Colour(0xff4a473d), 0.0f, b.getY(), juce::Colour(0xff9a9687), 0.0f, hy, false));
-            g.fillRect(b.withBottom(hy));
-            g.setGradientFill(juce::ColourGradient(juce::Colour(0xffb8b8b2), 0.0f, hy, juce::Colour(0xffe5e5e0), 0.0f, b.getBottom(), false));
-            g.fillRect(b.withTop(hy));
-            g.setColour(juce::Colours::black.withAlpha(0.22f));
-            for (int i = -4; i <= 4; ++i) g.drawLine(cx + i * 24.0f, hy, cx + i * 115.0f, b.getBottom(), 1.2f);
-            const float scrollZ = std::fmod(animTime * 1.5f, 1.0f);
-            for (int r = 0; r < 9; ++r) { float t = (r + scrollZ) / 9.0f; g.drawHorizontalLine(static_cast<int>(hy + t * t * (b.getBottom() - hy)), b.getX(), b.getRight()); }
-
-            auto dairy = juce::Rectangle<float>(b.getX() + 8.0f, hy - 124.0f, b.getWidth() * 0.44f, 138.0f);
-            g.setColour(juce::Colour(0xff2b4c59)); g.fillRect(dairy);
-            g.setColour(juce::Colour(0xffcbd5e1)); g.fillRect(dairy.reduced(6.0f, 22.0f).withBottom(dairy.getBottom() - 14.0f));
-            g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
-            g.drawText("DAIRY", static_cast<int>(dairy.getX()), static_cast<int>(dairy.getY() + 3), static_cast<int>(dairy.getWidth()), 16, juce::Justification::centred);
-
-            const float bounce = std::abs(std::sin(animTime * 4.8f));
-            const float bx = cx - 8.0f + std::sin(animTime * 2.1f) * 38.0f;
-            const float bGround = hy + 82.0f + std::sin(animTime * 1.4f) * 20.0f;
-            const float by = bGround - bounce * (52.0f + audioPulse * 38.0f), br = 16.0f + audioPulse * 4.0f;
-            g.setGradientFill(juce::ColourGradient(juce::Colour(0xfffef08a), bx - 5.0f, by - 6.0f, juce::Colour(0xffca8a04), bx + br, by + br, true));
-            g.fillEllipse(bx - br, by - br, br * 2.0f, br * 2.0f);
-        }
-        else if (scene == 1)
         {
             const float hy = b.getY() + b.getHeight() * 0.50f;
             g.setGradientFill(juce::ColourGradient(juce::Colour(0xff0f0524), 0.0f, b.getY(), juce::Colour(0xff581c87), 0.0f, hy, false));
@@ -1341,7 +1371,7 @@ private:
             g.setColour(juce::Colour(0xffec4899).withAlpha(0.75f));
             for (int i = -5; i <= 5; ++i) g.drawLine(b.getCentreX() + i * 18.0f, hy, b.getCentreX() + i * 95.0f, b.getBottom(), 1.4f);
         }
-        else if (scene == 2)
+        else if (scene == 1)
         {
             g.fillAll(juce::Colour(0xff070a12));
             const float cx = b.getCentreX(), cy = b.getCentreY() - 20.0f;
@@ -1350,6 +1380,19 @@ private:
             g.setGradientFill(juce::ColourGradient(juce::Colour(0xff374151), cx - coneR, cy - coneR, juce::Colour(0xff090b10), cx + coneR, cy + coneR, true));
             g.fillEllipse(cx - coneR, cy - coneR, coneR * 2.0f, coneR * 2.0f);
             g.setColour(accent); g.drawEllipse(cx - coneR, cy - coneR, coneR * 2.0f, coneR * 2.0f, 3.0f);
+        }
+        else if (scene == 2)
+        {
+            const float hy = b.getY() + b.getHeight() * 0.47f, cx = b.getCentreX();
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xff4a473d), 0.0f, b.getY(), juce::Colour(0xff9a9687), 0.0f, hy, false));
+            g.fillRect(b.withBottom(hy));
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xffb8b8b2), 0.0f, hy, juce::Colour(0xffe5e5e0), 0.0f, b.getBottom(), false));
+            g.fillRect(b.withTop(hy));
+            const float bounce = std::abs(std::sin(animTime * 4.8f));
+            const float bx = cx - 8.0f + std::sin(animTime * 2.1f) * 38.0f;
+            const float by = hy + 82.0f - bounce * (52.0f + audioPulse * 38.0f), br = 16.0f + audioPulse * 4.0f;
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xfffef08a), bx - 5.0f, by - 6.0f, juce::Colour(0xffca8a04), bx + br, by + br, true));
+            g.fillEllipse(bx - br, by - br, br * 2.0f, br * 2.0f);
         }
         else
         {
@@ -1382,20 +1425,20 @@ private:
 
         drawHeartIcon(g, rx, baseY, 17.0f, liked ? juce::Colour(0xfff43f5e) : juce::Colours::white, liked);
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-        g.drawText(juce::String(121 + cardIdx * 7 + (liked ? 1 : 0)) + "K", static_cast<int>(rx - 22), static_cast<int>(baseY + 11), 44, 14, juce::Justification::centred);
+        g.drawText(juce::String(245 + cardIdx * 13 + (liked ? 1 : 0)) + "K", static_cast<int>(rx - 22), static_cast<int>(baseY + 11), 44, 14, juce::Justification::centred);
 
         g.drawEllipse(rx - 9.0f, baseY + 40.0f, 18.0f, 16.0f, 2.0f);
-        g.drawText(juce::String(135 + scroll * 3), static_cast<int>(rx - 22), static_cast<int>(baseY + 59), 44, 14, juce::Justification::centred);
+        g.drawText(juce::String(420 + scroll * 9), static_cast<int>(rx - 22), static_cast<int>(baseY + 59), 44, 14, juce::Justification::centred);
 
         g.drawRoundedRectangle(rx - 8.0f, baseY + 88.0f, 16.0f, 12.0f, 3.0f, 1.8f);
-        g.drawText("12.5K", static_cast<int>(rx - 22), static_cast<int>(baseY + 104), 44, 14, juce::Justification::centred);
+        g.drawText("24.8K", static_cast<int>(rx - 22), static_cast<int>(baseY + 104), 44, 14, juce::Justification::centred);
 
         juce::Path plane; plane.startNewSubPath(rx - 9.0f, baseY + 134.0f); plane.lineTo(rx + 9.0f, baseY + 128.0f); plane.lineTo(rx + 1.0f, baseY + 144.0f); plane.closeSubPath();
         g.strokePath(plane, juce::PathStrokeType(1.9f));
-        g.drawText("37.9K", static_cast<int>(rx - 22), static_cast<int>(baseY + 147), 44, 14, juce::Justification::centred);
+        g.drawText("61.2K", static_cast<int>(rx - 22), static_cast<int>(baseY + 147), 44, 14, juce::Justification::centred);
 
         auto disc = juce::Rectangle<float>(rx - 14.0f, b.getBottom() - 42.0f, 28.0f, 28.0f);
-        g.setColour(juce::Colour::fromHSV(cardIdx / 25.0f, 0.8f, 0.85f, 1.0f)); g.fillRoundedRectangle(disc, 6.0f);
+        g.setColour(juce::Colour::fromHSV(cardIdx / static_cast<float>(NumCards), 0.8f, 0.85f, 1.0f)); g.fillRoundedRectangle(disc, 6.0f);
         g.setColour(juce::Colours::white); g.drawRoundedRectangle(disc, 6.0f, 1.6f);
         const float a = animTime * 3.2f;
         g.drawLine(disc.getCentreX(), disc.getCentreY(), disc.getCentreX() + std::cos(a) * 8.0f, disc.getCentreY() + std::sin(a) * 8.0f, 2.0f);
@@ -1403,43 +1446,48 @@ private:
 
     void drawCreatorOverlay(juce::Graphics& g, juce::Rectangle<float> b, int cardIdx, int scroll)
     {
-        static const char* captions[25] = {
-            "nobody said anything about the oranges", "John Pork is calling... do you answer?",
-            "POV: 4 Soundgoodizers on the master bus", "Me: one quick EQ tweak (4 hours later)",
-            "When the 808 shakes the whole room", "Redlining = Headlining (certified)",
-            "That hi-hat roll that saves the whole beat", "Scrolling reels while my loop plays 400x",
-            "Is this muddy or just 'vintage warmth'?", "Exporting Final_Mix_v12_REAL.wav",
-            "HalfTime turned a trash melody into a hit", "Supermassive at 100% wet = instant movie",
-            "Just one more plugin and I'm famous", "My laptop fan sounds like a jet engine",
-            "Client asked for 'more vibe'???", "Car test in a 2006 Honda Civic",
-            "R-Vox on vocals is basically a cheat code", "Why does my beat slap at 3 AM?",
-            "Muted the snare by accident -> fire", "Adding saturation until it screams",
-            "Doomscrolling literally mixing my track", "Zero music theory, 100% vibes",
-            "When the sidechain pump hits just right", "Who needs sleep at 140 BPM?",
-            "100/100 MAX MIXED! Certified Soundgoodized!"
+        static const char* captions[20] = {
+            "Studio locked in till 6 AM — who wants this pack?", "POV: 4 Soundgoodizers + OTT on the master bus",
+            "Me: one quick TrapQ4 tweak (4 hours later)", "When the 808 shakes the entire arena",
+            "Redlining = Headlining (certified)", "Chat is this beat valid or nah??",
+            "HalfBaked turned a trash melody into a #1 hit", "SuperPork at 100% wet = instant movie soundtrack",
+            "Exporting Final_Mix_v24_ACTUAL_FINAL.wav", "Car test in a matte black G-Wagon",
+            "R-Pork on the vocal chain is literally a cheat code", "Retro-20 wobble on Rhodes chords = instant classic",
+            "Muted the snare by accident -> Grammy nominee", "Doomscrolling literally mastering my whole album",
+            "Zero music theory, 100% bounce", "GrossPork 1/2 speed on the hook switch-up",
+            "Who needs sleep at 144 BPM?", "John Pork is calling... do you answer?",
+            "Pulling up to the studio with TrapPhone OS 13", "100/100 MAX MIXED! Certified Soundgoodized!"
         };
 
         const float yBase = b.getBottom() - 88.0f;
-        const auto accent = juce::Colour::fromHSV(cardIdx / 25.0f, 0.8f, 0.9f, 1.0f);
+        const auto accent = juce::Colour::fromHSV(cardIdx / static_cast<float>(NumCards), 0.8f, 0.9f, 1.0f);
 
         g.setColour(accent); g.fillEllipse(14.0f, yBase, 26.0f, 26.0f);
         g.setColour(juce::Colours::white); g.drawEllipse(14.0f, yBase, 26.0f, 26.0f, 1.2f);
-        g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
-        g.drawText(getCreatorHandle(cardIdx), 46, static_cast<int>(yBase + 2), 114, 20, juce::Justification::left);
+        g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
+        g.drawText(getCreatorHandle(cardIdx), 46, static_cast<int>(yBase + 2), 112, 20, juce::Justification::left);
+
+        if (isCreatorVerified(cardIdx))
+        {
+            g.setColour(juce::Colour(0xff38bdf8));
+            g.fillEllipse(158.0f, yBase + 5.0f, 14.0f, 14.0f);
+            g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(8.5f, juce::Font::bold));
+            g.drawText("V", 158, static_cast<int>(yBase + 5), 14, 14, juce::Justification::centred);
+        }
 
         const bool isFollowing = profile.followedCards[static_cast<size_t>(cardIdx)];
-        auto fBox = juce::Rectangle<float>(164.0f, yBase + 2.0f, 62.0f, 20.0f);
+        auto fBox = juce::Rectangle<float>(178.0f, yBase + 2.0f, 62.0f, 20.0f);
         g.setColour(isFollowing ? juce::Colours::white.withAlpha(0.22f) : juce::Colour(0xff2563eb));
         g.fillRoundedRectangle(fBox, 6.0f);
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
         g.drawText(isFollowing ? "Following" : "Follow", fBox.toNearestInt(), juce::Justification::centred);
 
         juce::String subLine = "Tap @handle to view profile  |  Double-tap to like";
-        juce::String captionText = captions[cardIdx];
+        juce::String captionText = captions[cardIdx % 20];
         if (!userVideos.empty())
         {
             const int vIdx = scroll % static_cast<int>(userVideos.size());
-            subLine = "REEL " + juce::String(vIdx + 1) + "/" + juce::String(userVideos.size()) + "  ·  Real MP4 Video";
+            subLine = "REEL " + juce::String(vIdx + 1) + "/" + juce::String(userVideos.size()) + "  |  Real MP4 Video";
             captionText = userVideos[static_cast<size_t>(vIdx)].getFileNameWithoutExtension();
         }
 
@@ -1460,7 +1508,7 @@ private:
 
     View currentView = View::Feed;
     int viewingCreatorIdx = 0, viewingPostIdx = -1, auditioningPostIdx = -1, activeVideoIdx = -1;
-    int liveViewers = 18, usageTicks = 0;
+    int liveViewers = 24, usageTicks = 0;
     bool isAppOpen = false, videoRunning = false;
 
     juce::TextButton loadMediaBtn, syncReelsBtn, modeBtn, resetBtn, prevBtn, nextBtn, muteBtn;
