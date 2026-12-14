@@ -6,14 +6,14 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
-class InstaMixReelsComponent : public juce::Component,
-                               public juce::FileDragAndDropTarget
+// ==============================================================================
+// Persistent InstaMix Clout & One-Shot State (Saved Inside FL Studio Projects)
+// ==============================================================================
+struct InstaMixProfileState
 {
-public:
-    enum class View { Feed, CreatorProfile, MyProfile, PostDetail, LiveStream };
-
     struct PostComment
     {
         juce::String user;
@@ -27,10 +27,126 @@ public:
         juce::String filePath;
         int views = 0;
         int likes = 0;
-        juce::Colour accent;
+        juce::Colour accent { 0xff38bdf8 };
         std::array<float, 32> wavePreview {};
         std::vector<PostComment> comments;
     };
+
+    juce::String handle = "@trapphone_prod";
+    int followers = 12;
+    int following = 14;
+    std::array<bool, 25> likedCards {};
+    std::array<bool, 25> followedCards {};
+    std::vector<UserPost> posts;
+
+    juce::String getFameTierName() const
+    {
+        if (followers >= 1000000) return "INDUSTRY GOAT";
+        if (followers >= 100000)  return "VERIFIED HITMAKER";
+        if (followers >= 15000)   return "RISING STAR";
+        if (followers >= 1000)    return "UNDERGROUND";
+        return "BEDROOM ROOKIE";
+    }
+
+    void gainFollowers(int amount)
+    {
+        followers = std::min(99999999, followers + std::max(1, amount));
+    }
+
+    void writeToXml(juce::XmlElement& parent) const
+    {
+        auto* root = parent.createNewChildElement("INSTAMIX_PROFILE");
+        root->setAttribute("handle", handle);
+        root->setAttribute("followers", followers);
+        root->setAttribute("following", following);
+
+        juce::String likedStr, followedStr;
+        for (int i = 0; i < 25; ++i)
+        {
+            likedStr    += likedCards[static_cast<size_t>(i)]    ? "1" : "0";
+            followedStr += followedCards[static_cast<size_t>(i)] ? "1" : "0";
+        }
+        root->setAttribute("liked", likedStr);
+        root->setAttribute("followed", followedStr);
+
+        for (const auto& p : posts)
+        {
+            auto* pe = root->createNewChildElement("POST");
+            pe->setAttribute("title", p.title);
+            pe->setAttribute("path", p.filePath);
+            pe->setAttribute("views", p.views);
+            pe->setAttribute("likes", p.likes);
+            pe->setAttribute("accent", static_cast<int>(p.accent.getARGB()));
+
+            juce::StringArray waveParts;
+            for (float v : p.wavePreview) waveParts.add(juce::String(v, 3));
+            pe->setAttribute("wave", waveParts.joinIntoString(","));
+
+            for (const auto& c : p.comments)
+            {
+                auto* ce = pe->createNewChildElement("COMMENT");
+                ce->setAttribute("user", c.user);
+                ce->setAttribute("text", c.text);
+                ce->setAttribute("verified", c.verified ? 1 : 0);
+            }
+        }
+    }
+
+    void readFromXml(const juce::XmlElement& parent)
+    {
+        auto* root = parent.getChildByName("INSTAMIX_PROFILE");
+        if (root == nullptr) return;
+
+        handle    = root->getStringAttribute("handle", "@trapphone_prod");
+        followers = std::max(0, root->getIntAttribute("followers", 12));
+        following = std::max(0, root->getIntAttribute("following", 14));
+
+        const auto likedStr    = root->getStringAttribute("liked");
+        const auto followedStr = root->getStringAttribute("followed");
+        for (int i = 0; i < 25; ++i)
+        {
+            likedCards[static_cast<size_t>(i)]    = (i < likedStr.length()    && likedStr[i]    == '1');
+            followedCards[static_cast<size_t>(i)] = (i < followedStr.length() && followedStr[i] == '1');
+        }
+
+        posts.clear();
+        for (auto* pe : root->getChildWithTagNameIterator("POST"))
+        {
+            UserPost p;
+            p.title    = pe->getStringAttribute("title", "OneShot");
+            p.filePath = pe->getStringAttribute("path");
+            p.views    = std::max(0, pe->getIntAttribute("views", 100));
+            p.likes    = std::max(0, pe->getIntAttribute("likes", 10));
+            p.accent   = juce::Colour(static_cast<juce::uint32>(pe->getIntAttribute("accent", static_cast<int>(0xff38bdf8))));
+
+            juce::StringArray waveParts;
+            waveParts.addTokens(pe->getStringAttribute("wave"), ",", "");
+            for (int k = 0; k < 32; ++k)
+                p.wavePreview[static_cast<size_t>(k)] = (k < waveParts.size())
+                    ? juce::jlimit(0.05f, 1.0f, waveParts[k].getFloatValue())
+                    : 0.35f;
+
+            for (auto* ce : pe->getChildWithTagNameIterator("COMMENT"))
+            {
+                PostComment c;
+                c.user     = ce->getStringAttribute("user", "producer");
+                c.text     = ce->getStringAttribute("text", "Fire sound!");
+                c.verified = ce->getIntAttribute("verified", 0) != 0;
+                p.comments.push_back(std::move(c));
+            }
+            posts.push_back(std::move(p));
+        }
+    }
+};
+
+// ==============================================================================
+// InstaMix Reels, Profiles, Live Oscilloscope Stream & Auditionable One-Shots
+// ==============================================================================
+class InstaMixReelsComponent : public juce::Component,
+                               public juce::FileDragAndDropTarget
+{
+public:
+    enum class View { Feed, CreatorProfile, MyProfile, PostDetail, LiveStream };
 
     struct LiveChatMsg
     {
@@ -47,9 +163,17 @@ public:
     };
 
     InstaMixReelsComponent(juce::AudioProcessorValueTreeState& state,
+                           InstaMixProfileState& profileRef,
                            std::function<float()> audioPeakProvider,
-                           std::function<void(float*, int)> scopeMonoProvider = nullptr)
-        : apvts(state), getAudioPeak(std::move(audioPeakProvider)), fetchScopeMono(std::move(scopeMonoProvider))
+                           std::function<void(float*, int)> scopeMonoProvider = nullptr,
+                           std::function<bool(const juce::File&)> auditionOneShotProvider = nullptr,
+                           std::function<float()> auditionProgressProvider = nullptr)
+        : apvts(state),
+          profile(profileRef),
+          getAudioPeak(std::move(audioPeakProvider)),
+          fetchScopeMono(std::move(scopeMonoProvider)),
+          auditionOneShot(std::move(auditionOneShotProvider)),
+          getAuditionProgress(std::move(auditionProgressProvider))
     {
         liveWave.fill(0.0f);
 
@@ -88,7 +212,7 @@ public:
         nextBtn.onClick = [this] { advanceScroll(1); };
         addAndMakeVisible(nextBtn);
 
-        // Bottom Instagram Navigation Tabs
+        // Bottom Navigation Tabs
         auto styleNav = [this](juce::TextButton& b, const juce::String& t)
         {
             b.setButtonText(t);
@@ -106,11 +230,12 @@ public:
         navProfileBtn.onClick = [this] { switchView(View::MyProfile, 1.0f); };
 
         // My Profile Controls
-        myHandleEditor.setText("@trapphone_prod");
+        myHandleEditor.setText(profile.handle, false);
         myHandleEditor.setFont(juce::FontOptions(14.5f, juce::Font::bold));
         myHandleEditor.setColour(juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
         myHandleEditor.setColour(juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
         myHandleEditor.setColour(juce::TextEditor::textColourId, juce::Colours::white);
+        myHandleEditor.onTextChange = [this] { profile.handle = myHandleEditor.getText(); };
         addChildComponent(myHandleEditor);
 
         goLiveBtn.setButtonText("GO LIVE");
@@ -123,7 +248,7 @@ public:
         addOneShotBtn.onClick = [this] { openOneShotPicker(); };
         addChildComponent(addOneShotBtn);
 
-        // Creator Profile / Post Detail / Live Controls
+        // Sub-view Controls (Creator Profile / Post Detail / Live)
         backBtn.setButtonText("< Back");
         backBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1e293b));
         backBtn.onClick = [this]
@@ -139,12 +264,32 @@ public:
         creatorFollowBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff2563eb));
         creatorFollowBtn.onClick = [this]
         {
-            followedCards[viewingCreatorIdx] = !followedCards[viewingCreatorIdx];
-            myFollowing = std::max(0, myFollowing + (followedCards[viewingCreatorIdx] ? 1 : -1));
+            auto& f = profile.followedCards[static_cast<size_t>(viewingCreatorIdx)];
+            f = !f;
+            profile.following = std::max(0, profile.following + (f ? 1 : -1));
             updateControlVisibility();
             repaint();
         };
         addChildComponent(creatorFollowBtn);
+
+        playPostBtn.setButtonText("Play One-Shot");
+        playPostBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff22c55e));
+        playPostBtn.onClick = [this] { auditionPostAt(viewingPostIdx); };
+        addChildComponent(playPostBtn);
+
+        deletePostBtn.setButtonText("Delete");
+        deletePostBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff7f1d1d));
+        deletePostBtn.onClick = [this]
+        {
+            if (viewingPostIdx >= 0 && viewingPostIdx < static_cast<int>(profile.posts.size()))
+            {
+                profile.posts.erase(profile.posts.begin() + viewingPostIdx);
+                viewingPostIdx = -1;
+                auditioningPostIdx = -1;
+                switchView(View::MyProfile, -1.0f);
+            }
+        };
+        addChildComponent(deletePostBtn);
 
         endLiveBtn.setButtonText("END");
         endLiveBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xffdc2626));
@@ -154,24 +299,23 @@ public:
         updateControlVisibility();
     }
 
-    // Called passively by Plugin.cpp even when user is in other apps so using TrapPhone grows your fame!
+    // Called passively by Plugin.cpp even when using other apps so TrapPhone grows your clout!
     void registerTrapPhoneUsage(bool audioActive)
     {
         usageTicks++;
         if (audioActive) usageTicks += 2;
 
-        if (usageTicks >= 90) // ~every 1-3 seconds of active usage
+        if (usageTicks >= 90)
         {
             usageTicks = 0;
-            const int postBoost = static_cast<int>(userPosts.size()) * 14;
-            const int fameBonus = std::max(1, myFollowers / 180);
-            gainFollowers(2 + postBoost + fameBonus);
+            const int postBoost = static_cast<int>(profile.posts.size()) * 14;
+            const int fameBonus = std::max(1, profile.followers / 180);
+            profile.gainFollowers(2 + postBoost + fameBonus);
 
-            // Grow traction & comments on your posted one-shots
             auto& rng = juce::Random::getSystemRandom();
-            for (auto& post : userPosts)
+            for (auto& post : profile.posts)
             {
-                const int vGain = 12 + rng.nextInt(35) + (myFollowers / 25);
+                const int vGain = 12 + rng.nextInt(35) + (profile.followers / 25);
                 post.views += vGain;
                 post.likes += std::max(1, vGain / 6);
                 if (post.comments.size() < 12 && rng.nextInt(100) < 28)
@@ -180,18 +324,17 @@ public:
         }
     }
 
-    int getFollowers() const { return myFollowers; }
+    int getFollowers() const { return profile.followers; }
+    juce::String getFameTierName() const { return profile.getFameTierName(); }
 
-    juce::String getFameTierName() const
+    void syncFromPersistentState()
     {
-        if (myFollowers >= 1000000) return "INDUSTRY GOAT";
-        if (myFollowers >= 100000)  return "VERIFIED HITMAKER";
-        if (myFollowers >= 15000)   return "RISING STAR";
-        if (myFollowers >= 1000)    return "UNDERGROUND";
-        return "BEDROOM ROOKIE";
+        if (myHandleEditor.getText() != profile.handle)
+            myHandleEditor.setText(profile.handle, false);
+        repaint();
     }
 
-    // --- Drag and Drop One-Shots (WAV/MP3/AIF) or Photos (PNG/JPG) ---
+    // --- Drag and Drop One-Shots (WAV/MP3/AIF/FLAC/OGG) or Photos (PNG/JPG) ---
     bool isInterestedInFileDrag(const juce::StringArray& files) override
     {
         for (const auto& f : files)
@@ -227,7 +370,12 @@ public:
                 addedAudio = true;
             }
         }
-        if (addedAudio) switchView(View::MyProfile, 1.0f);
+        if (addedAudio)
+        {
+            viewingPostIdx = static_cast<int>(profile.posts.size()) - 1;
+            auditionPostAt(viewingPostIdx);
+            switchView(View::MyProfile, 1.0f);
+        }
         repaint();
     }
 
@@ -250,7 +398,7 @@ public:
 
         if (toastTimer > 0.0f) toastTimer = std::max(0.0f, toastTimer - 1.0f / 30.0f);
 
-        // Flashing GO LIVE button pulse on MyProfile
+        // Flashing GO LIVE button on MyProfile
         if (currentView == View::MyProfile)
         {
             const float flash = 0.5f + 0.5f * std::sin(animTime * 8.5f);
@@ -267,13 +415,11 @@ public:
             {
                 liveChatTimer = 0.0f;
                 pushLiveChatMessage(pk > 0.12f);
-                // Fluctuate live viewers based on fame
-                const int targetViewers = std::max(8, myFollowers / 18 + 12);
+                const int targetViewers = std::max(8, profile.followers / 18 + 12);
                 const int jitter = juce::Random::getSystemRandom().nextInt(std::max(4, targetViewers / 4)) - (targetViewers / 8);
                 liveViewers = std::max(5, targetViewers + jitter);
-                gainFollowers(std::max(2, liveViewers / 15));
+                profile.gainFollowers(std::max(2, liveViewers / 15));
             }
-            // Spawn rising hearts
             if (juce::Random::getSystemRandom().nextInt(100) < (pk > 0.08f ? 42 : 16))
             {
                 auto& r = juce::Random::getSystemRandom();
@@ -294,28 +440,26 @@ public:
     {
         const int w = getWidth(), h = getHeight();
 
-        // Feed Top Buttons
         loadPhotosBtn.setBounds(10, 38, 66, 22);
         modeBtn.setBounds(w - 74, 38, 26, 22);
         resetBtn.setBounds(w - 42, 38, 32, 22);
         prevBtn.setBounds(w - 36, 92, 26, 26);
         nextBtn.setBounds(w - 36, 124, 26, 26);
 
-        // Bottom Nav Bar
         const int navH = 34, navY = h - navH;
         const int tabW = w / 3;
         navFeedBtn.setBounds(0, navY, tabW, navH);
         navPostBtn.setBounds(tabW, navY, tabW, navH);
         navProfileBtn.setBounds(tabW * 2, navY, w - tabW * 2, navH);
 
-        // My Profile
-        myHandleEditor.setBounds(82, 50, w - 96, 24);
+        myHandleEditor.setBounds(82, 50, w - 114, 24);
         goLiveBtn.setBounds(16, 152, (w - 42) / 2, 34);
         addOneShotBtn.setBounds(26 + (w - 42) / 2, 152, (w - 42) / 2, 34);
 
-        // Sub-page Back / Follow / End Live
         backBtn.setBounds(10, 10, 62, 24);
         creatorFollowBtn.setBounds(16, 146, w - 32, 30);
+        playPostBtn.setBounds(14, 192, w - 108, 30);
+        deletePostBtn.setBounds(w - 86, 192, 72, 30);
         endLiveBtn.setBounds(w - 58, 12, 48, 24);
     }
 
@@ -334,23 +478,19 @@ public:
         if (currentView == View::Feed)
         {
             const int cardIdx = getCurrentScroll() % 25;
-            // Heart button hit
             auto heartBox = juce::Rectangle<float>(w - 52.0f, h - 290.0f, 44.0f, 44.0f);
-            if (heartBox.contains(e.position))
-            {
-                toggleLikeCard(cardIdx, e.position);
-                return;
-            }
-            // Follow pill hit
+            if (heartBox.contains(e.position)) { toggleLikeCard(cardIdx, e.position); return; }
+
             auto followBox = juce::Rectangle<float>(164.0f, h - 122.0f, 62.0f, 22.0f);
             if (followBox.contains(e.position))
             {
-                followedCards[cardIdx] = !followedCards[cardIdx];
-                myFollowing = std::max(0, myFollowing + (followedCards[cardIdx] ? 1 : -1));
+                auto& f = profile.followedCards[static_cast<size_t>(cardIdx)];
+                f = !f;
+                profile.following = std::max(0, profile.following + (f ? 1 : -1));
                 repaint();
                 return;
             }
-            // Tap Creator Avatar or @handle -> Open Creator Profile!
+
             auto creatorHit = juce::Rectangle<float>(10.0f, h - 126.0f, 152.0f, 32.0f);
             if (creatorHit.contains(e.position))
             {
@@ -361,7 +501,6 @@ public:
         }
         else if (currentView == View::CreatorProfile)
         {
-            // Tap any thumbnail in creator's 3x2 grid to jump to that reel
             const float gridTop = 194.0f, cellW = (w - 36.0f) / 3.0f, cellH = 104.0f;
             for (int i = 0; i < 6; ++i)
             {
@@ -376,18 +515,28 @@ public:
         }
         else if (currentView == View::MyProfile)
         {
-            // Tap any of your posted one-shots in the grid to inspect views & famous comments
             const float gridTop = 204.0f, cellW = (w - 36.0f) / 3.0f, cellH = 98.0f;
-            const int count = std::min(9, static_cast<int>(userPosts.size()));
+            const int count = std::min(9, static_cast<int>(profile.posts.size()));
             for (int i = 0; i < count; ++i)
             {
                 auto r = juce::Rectangle<float>(12.0f + (i % 3) * (cellW + 6.0f), gridTop + (i / 3) * (cellH + 6.0f), cellW, cellH);
                 if (r.contains(e.position))
                 {
-                    viewingPostIdx = static_cast<int>(userPosts.size()) - 1 - i;
+                    viewingPostIdx = static_cast<int>(profile.posts.size()) - 1 - i;
+                    auditionPostAt(viewingPostIdx); // Tap to immediately audition through FX chain!
                     switchView(View::PostDetail, 1.0f);
                     return;
                 }
+            }
+        }
+        else if (currentView == View::PostDetail)
+        {
+            // Tap anywhere on the waveform card to replay the one-shot!
+            auto card = juce::Rectangle<float>(14.0f, 44.0f, static_cast<float>(w) - 28.0f, 140.0f);
+            if (card.contains(e.position))
+            {
+                auditionPostAt(viewingPostIdx);
+                return;
             }
         }
     }
@@ -414,11 +563,10 @@ public:
 
         g.fillAll(juce::Colour(0xff090a0f));
 
-        // Smooth view slide transform
         g.saveState();
         g.addTransform(juce::AffineTransform::translation(viewSlideX, 0.0f));
 
-        if (currentView == View::Feed)                paintFeed(g, b.withTrimmedBottom(34.0f));
+        if      (currentView == View::Feed)           paintFeed(g, b.withTrimmedBottom(34.0f));
         else if (currentView == View::CreatorProfile) paintCreatorProfile(g, b.withTrimmedBottom(34.0f));
         else if (currentView == View::MyProfile)      paintMyProfile(g, b.withTrimmedBottom(34.0f));
         else if (currentView == View::PostDetail)     paintPostDetail(g, b.withTrimmedBottom(34.0f));
@@ -426,21 +574,19 @@ public:
 
         g.restoreState();
 
-        // Drag-and-Drop Overlay Highlight
         if (isDragHovering)
         {
             g.setColour(juce::Colour(0xcc0f172a)); g.fillRect(b);
             g.setColour(juce::Colour(0xff38bdf8)); g.drawRoundedRectangle(b.reduced(12.0f), 14.0f, 3.0f);
             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(17.0f, juce::Font::bold));
-            g.drawText("DROP ONE-SHOTS OR PHOTOS\nTO POST TO INSTAMIX", b.toNearestInt(), juce::Justification::centred);
+            g.drawText("DROP ONE-SHOTS OR PHOTOS\nTO POST & AUDITION", b.toNearestInt(), juce::Justification::centred);
         }
 
-        // Toast Notification Banner
         if (toastTimer > 0.0f)
         {
             const float a = juce::jlimit(0.0f, 1.0f, toastTimer * 1.5f);
             auto tb = juce::Rectangle<float>(20.0f, 70.0f, b.getWidth() - 40.0f, 28.0f);
-            g.setColour(juce::Colour(0xff22c55e).withAlpha(0.92f * a)); g.fillRoundedRectangle(tb, 10.0f);
+            g.setColour(toastColour.withAlpha(0.92f * a)); g.fillRoundedRectangle(tb, 10.0f);
             g.setColour(juce::Colours::white.withAlpha(a)); g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
             g.drawText(toastMessage, tb.toNearestInt(), juce::Justification::centred);
         }
@@ -469,7 +615,7 @@ private:
             slideOffset = (delta > 0) ? 210.0f : -210.0f;
             slideVel = (delta > 0) ? -28.0f : 28.0f;
             setScroll(next);
-            gainFollowers(3 + (myFollowers / 250));
+            profile.gainFollowers(3 + (profile.followers / 250));
         }
     }
 
@@ -506,36 +652,57 @@ private:
         myHandleEditor.setVisible(isMy); goLiveBtn.setVisible(isMy); addOneShotBtn.setVisible(isMy);
         backBtn.setVisible(isCre || isDet);
         creatorFollowBtn.setVisible(isCre);
+        playPostBtn.setVisible(isDet);
+        deletePostBtn.setVisible(isDet);
+
         if (isCre)
         {
-            const bool f = followedCards[viewingCreatorIdx];
+            const bool f = profile.followedCards[static_cast<size_t>(viewingCreatorIdx)];
             creatorFollowBtn.setButtonText(f ? "Following" : "Follow");
             creatorFollowBtn.setColour(juce::TextButton::buttonColourId, f ? juce::Colour(0xff334155) : juce::Colour(0xff2563eb));
         }
         endLiveBtn.setVisible(isLive);
     }
 
-    void gainFollowers(int amount)
-    {
-        myFollowers = std::min(99999999, myFollowers + std::max(1, amount));
-    }
-
     void toggleLikeCard(int cardIdx, juce::Point<float> pos, bool forceLike = false)
     {
-        const bool wasLiked = likedCards[cardIdx];
-        likedCards[cardIdx] = forceLike ? true : !wasLiked;
-        if (likedCards[cardIdx])
+        auto& liked = profile.likedCards[static_cast<size_t>(cardIdx)];
+        liked = forceLike ? true : !liked;
+        if (liked)
         {
             heartPopPos = pos; heartPopAlpha = 1.0f;
-            // Every like boosts your own profile clout!
-            const int boost = 25 + (myFollowers / 40) + static_cast<int>(userPosts.size()) * 20;
-            gainFollowers(boost);
-            showToast("+" + formatCount(boost) + " Followers! (" + getFameTierName() + ")");
+            const int boost = 25 + (profile.followers / 40) + static_cast<int>(profile.posts.size()) * 20;
+            profile.gainFollowers(boost);
+            showToast("+" + formatCount(boost) + " Followers! (" + profile.getFameTierName() + ")");
         }
         repaint();
     }
 
-    void showToast(const juce::String& msg) { toastMessage = msg; toastTimer = 2.4f; }
+    void showToast(const juce::String& msg, juce::Colour col = juce::Colour(0xff22c55e))
+    {
+        toastMessage = msg;
+        toastColour = col;
+        toastTimer = 2.4f;
+    }
+
+    void auditionPostAt(int idx)
+    {
+        if (idx < 0 || idx >= static_cast<int>(profile.posts.size())) return;
+        auto& post = profile.posts[static_cast<size_t>(idx)];
+        post.views += 1;
+        if (auditionOneShot)
+        {
+            if (auditionOneShot(juce::File(post.filePath)))
+            {
+                auditioningPostIdx = idx;
+            }
+            else
+            {
+                showToast("File moved or missing on disk!", juce::Colour(0xffef4444));
+            }
+        }
+        repaint();
+    }
 
     void openPhotoPicker()
     {
@@ -561,6 +728,8 @@ private:
                 auto res = fc.getResults();
                 if (res.isEmpty()) return;
                 for (const auto& f : res) createOneShotPost(f);
+                viewingPostIdx = static_cast<int>(profile.posts.size()) - 1;
+                auditionPostAt(viewingPostIdx);
                 switchView(View::MyProfile, 1.0f);
             });
     }
@@ -568,28 +737,28 @@ private:
     void createOneShotPost(const juce::File& file)
     {
         auto& rng = juce::Random::getSystemRandom();
-        UserPost p;
+        InstaMixProfileState::UserPost p;
         p.title = file.getFileNameWithoutExtension();
         p.filePath = file.getFullPathName();
-        p.views = 180 + rng.nextInt(400) + myFollowers / 3;
+        p.views = 180 + rng.nextInt(400) + profile.followers / 3;
         p.likes = std::max(12, p.views / 5);
         p.accent = juce::Colour::fromHSV(rng.nextFloat(), 0.78f, 0.92f, 1.0f);
-        // Generate punchy one-shot transient waveform visual
+
         for (int i = 0; i < 32; ++i)
         {
             const float env = std::exp(-static_cast<float>(i) * 0.11f);
-            p.wavePreview[i] = juce::jlimit(0.08f, 1.0f, env * (0.55f + rng.nextFloat() * 0.45f));
+            p.wavePreview[static_cast<size_t>(i)] = juce::jlimit(0.08f, 1.0f, env * (0.55f + rng.nextFloat() * 0.45f));
         }
         addCelebrityCommentToPost(p);
         addCelebrityCommentToPost(p);
-        userPosts.push_back(std::move(p));
+        profile.posts.push_back(std::move(p));
 
-        const int boost = 140 + (myFollowers / 10);
-        gainFollowers(boost);
+        const int boost = 140 + (profile.followers / 10);
+        profile.gainFollowers(boost);
         showToast("Posted One-Shot! +" + formatCount(boost) + " Followers");
     }
 
-    void addCelebrityCommentToPost(UserPost& post)
+    void addCelebrityCommentToPost(InstaMixProfileState::UserPost& post)
     {
         auto& rng = juce::Random::getSystemRandom();
         static const char* comments[12] = {
@@ -608,7 +777,7 @@ private:
     {
         liveChat.clear();
         liveHearts.clear();
-        liveViewers = std::max(12, myFollowers / 18 + 15);
+        liveViewers = std::max(12, profile.followers / 18 + 15);
         liveChatTimer = 0.0f;
         pushLiveChatMessage(true);
         pushLiveChatMessage(false);
@@ -623,10 +792,10 @@ private:
         static const char* tier3[6] = { "metroboomin", "pierrebourne", "wheezy", "kaicenat", "ishowspeed", "southside" };
         static const char* tier4[6] = { "timbaland", "mikedean", "pharrell", "taykeith", "metroboomin", "kaicenat" };
 
-        if (myFollowers >= 1000000 && rng.nextInt(100) < 75) return { tier4[rng.nextInt(6)], true };
-        if (myFollowers >= 100000  && rng.nextInt(100) < 68) return { tier3[rng.nextInt(6)], true };
-        if (myFollowers >= 15000   && rng.nextInt(100) < 60) return { tier2[rng.nextInt(6)], true };
-        if (myFollowers >= 1000    && rng.nextInt(100) < 55) return { tier1[rng.nextInt(6)], false };
+        if (profile.followers >= 1000000 && rng.nextInt(100) < 75) return { tier4[rng.nextInt(6)], true };
+        if (profile.followers >= 100000  && rng.nextInt(100) < 68) return { tier3[rng.nextInt(6)], true };
+        if (profile.followers >= 15000   && rng.nextInt(100) < 60) return { tier2[rng.nextInt(6)], true };
+        if (profile.followers >= 1000    && rng.nextInt(100) < 55) return { tier1[rng.nextInt(6)], false };
         return { tier0[rng.nextInt(6)], false };
     }
 
@@ -640,11 +809,11 @@ private:
             "Tip: Check your low end in mono using TrapQ4 Mid/Side!",
             "Tip: Sidechain your reverb to the vocal so it stays upfront",
             "Tip: Pan your hi-hat rolls slightly L/R for wider bounce",
-            "Tip: Nudge the snare 8ms early for extra trap pocket",
-            "Tip: Add subtle saturation on the 808 so it hits on phone speakers",
-            "Tip: Use BeatBender 1/4 pump on pads for instant groove",
+            "Tip: Throw OverPork OTT at 25% depth on leads for instant shine",
+            "Tip: Add Retro-20 Wobble + Noise on piano chords for instant texture",
+            "Tip: Use GrossPork 1/2 Speed on the hook switch-up!",
             "Tip: Leave -6dB headroom before hitting iMaster Maximizer",
-            "Tip: Automate HalfBaked mix on the hook switch-up!",
+            "Tip: Automate HalfBaked mix on the intro for tension!",
             "Tip: Roll off super harsh 8kHz sibilance with a narrow Q bell",
             "Tip: Tune your 808 one-shots to C before laying the pattern",
             "Tip: Layer a short click transient on your kick to cut through",
@@ -665,7 +834,6 @@ private:
         if (liveChat.size() > 7) liveChat.pop_front();
     }
 
-    // --- Creator Metadata Helpers ---
     static const char* getCreatorHandle(int idx)
     {
         static const char* h[25] = {
@@ -691,7 +859,7 @@ private:
     }
 
     // ==========================================================================
-    // Painting: 1. Feed View
+    // Views
     // ==========================================================================
     void paintFeed(juce::Graphics& g, juce::Rectangle<float> b)
     {
@@ -704,7 +872,6 @@ private:
         else
             drawAnimatedReel(g, media, cardIdx);
 
-        // Scrims
         g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(0.72f), 0.0f, b.getY(),
                                                juce::Colours::transparentBlack, 0.0f, b.getY() + 86.0f, false));
         g.fillRect(b.withHeight(86.0f));
@@ -712,7 +879,6 @@ private:
                                                juce::Colours::black.withAlpha(0.88f), 0.0f, b.getBottom(), false));
         g.fillRect(b.withTrimmedTop(b.getHeight() - 172.0f));
 
-        // Top 0..100 Soundgoodizer Progress Bar
         auto bar = juce::Rectangle<float>(10.0f, 10.0f, b.getWidth() - 20.0f, 20.0f);
         g.setColour(juce::Colours::black.withAlpha(0.55f)); g.fillRoundedRectangle(bar, 10.0f);
         g.setGradientFill(juce::ColourGradient(juce::Colour(0xfff58529), bar.getTopLeft(), juce::Colour(0xffdd2a7b), bar.getTopRight(), false));
@@ -732,9 +898,6 @@ private:
         }
     }
 
-    // ==========================================================================
-    // Painting: 2. Creator Profile View (Followers / Following / Reel Grid)
-    // ==========================================================================
     void paintCreatorProfile(juce::Graphics& g, juce::Rectangle<float> b)
     {
         const int idx = viewingCreatorIdx;
@@ -743,13 +906,11 @@ private:
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(14.5f, juce::Font::bold));
         g.drawText(getCreatorHandle(idx), 78, 12, static_cast<int>(b.getWidth() - 96), 22, juce::Justification::left);
 
-        // Avatar
         g.setGradientFill(juce::ColourGradient(accent, 18.0f, 48.0f, accent.darker(0.5f), 74.0f, 104.0f, false));
         g.fillEllipse(18.0f, 48.0f, 58.0f, 58.0f);
         g.setColour(juce::Colours::white); g.drawEllipse(18.0f, 48.0f, 58.0f, 58.0f, 1.8f);
 
-        // Stats (Posts, Followers, Following)
-        const int cFollowers = 42000 + idx * 19400 + (followedCards[idx] ? 1 : 0);
+        const int cFollowers = 42000 + idx * 19400 + (profile.followedCards[static_cast<size_t>(idx)] ? 1 : 0);
         const int cFollowing = 118 + (idx * 29) % 450;
         auto drawStat = [&](float x, const juce::String& num, const juce::String& lbl)
         {
@@ -762,11 +923,9 @@ private:
         drawStat(174.0f, formatCount(cFollowers), "Followers");
         drawStat(256.0f, formatCount(cFollowing), "Following");
 
-        // Bio
         g.setColour(juce::Colours::white.withAlpha(0.85f)); g.setFont(juce::FontOptions(11.5f));
         g.drawFittedText(getCreatorBio(idx), 16, 112, static_cast<int>(b.getWidth() - 32), 28, juce::Justification::topLeft, 2);
 
-        // 3x2 Reel Grid
         const float gridTop = 194.0f, cellW = (b.getWidth() - 36.0f) / 3.0f, cellH = 104.0f;
         for (int i = 0; i < 6; ++i)
         {
@@ -781,23 +940,18 @@ private:
         }
     }
 
-    // ==========================================================================
-    // Painting: 3. My Profile View (Clout Tier, Flashing GO LIVE, One-Shot Posts)
-    // ==========================================================================
     void paintMyProfile(juce::Graphics& g, juce::Rectangle<float> b)
     {
-        // Header + Fame Tier Badge
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
         g.drawText("MY STUDIO PROFILE", 16, 12, 160, 20, juce::Justification::left);
 
-        const auto tierCol = (myFollowers >= 100000) ? juce::Colour(0xfff59e0b) : juce::Colour(0xff38bdf8);
+        const auto tierCol = (profile.followers >= 100000) ? juce::Colour(0xfff59e0b) : juce::Colour(0xff38bdf8);
         auto badge = juce::Rectangle<float>(b.getRight() - 134.0f, 10.0f, 122.0f, 22.0f);
         g.setColour(tierCol.withAlpha(0.22f)); g.fillRoundedRectangle(badge, 8.0f);
         g.setColour(tierCol); g.drawRoundedRectangle(badge, 8.0f, 1.0f);
         g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
-        g.drawText(getFameTierName(), badge.toNearestInt(), juce::Justification::centred);
+        g.drawText(profile.getFameTierName(), badge.toNearestInt(), juce::Justification::centred);
 
-        // User Avatar with pulsing live ring
         const float ringPulse = 0.5f + 0.5f * std::sin(animTime * 6.0f);
         g.setColour(juce::Colour(0xffe1306c).withAlpha(0.45f + ringPulse * 0.45f));
         g.drawEllipse(14.0f, 44.0f, 62.0f, 62.0f, 2.5f);
@@ -806,8 +960,7 @@ private:
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
         g.drawText("ME", 18, 48, 54, 54, juce::Justification::centred);
 
-        // Verified Checkmark next to handle if >= 15k followers
-        if (myFollowers >= 15000)
+        if (profile.followers >= 15000)
         {
             g.setColour(juce::Colour(0xff38bdf8));
             g.fillEllipse(b.getRight() - 28.0f, 54.0f, 16.0f, 16.0f);
@@ -815,7 +968,6 @@ private:
             g.drawText("V", static_cast<int>(b.getRight() - 28), 54, 16, 16, juce::Justification::centred);
         }
 
-        // Stats Row
         auto drawStat = [&](float x, const juce::String& num, const juce::String& lbl)
         {
             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(14.5f, juce::Font::bold));
@@ -823,49 +975,46 @@ private:
             g.setColour(juce::Colours::white.withAlpha(0.6f)); g.setFont(juce::FontOptions(10.0f));
             g.drawText(lbl, static_cast<int>(x), 98, 74, 14, juce::Justification::centred);
         };
-        drawStat(88.0f, juce::String(userPosts.size()), "One-Shots");
-        drawStat(170.0f, formatCount(myFollowers), "Followers");
-        drawStat(252.0f, formatCount(myFollowing), "Following");
+        drawStat(88.0f, juce::String(profile.posts.size()), "One-Shots");
+        drawStat(170.0f, formatCount(profile.followers), "Followers");
+        drawStat(252.0f, formatCount(profile.following), "Following");
 
-        // Bio / Clout Tip
         g.setColour(juce::Colours::white.withAlpha(0.72f)); g.setFont(juce::FontOptions(10.5f));
-        g.drawText("Like reels, post one-shots & use TrapPhone to blow up!", 16, 124, static_cast<int>(b.getWidth() - 32), 18, juce::Justification::left);
+        g.drawText("Tap any posted One-Shot to audition through FX!", 16, 124, static_cast<int>(b.getWidth() - 32), 18, juce::Justification::left);
 
-        // Flashing glow ring around GO LIVE button
         auto liveRect = goLiveBtn.getBounds().toFloat().expanded(2.5f);
         g.setColour(juce::Colour(0xffef4444).withAlpha(0.25f + ringPulse * 0.55f));
         g.drawRoundedRectangle(liveRect, 11.0f, 2.2f);
 
-        // Posted One-Shots Grid
         const float gridTop = 204.0f;
-        if (userPosts.empty())
+        if (profile.posts.empty())
         {
             auto box = juce::Rectangle<float>(16.0f, gridTop, b.getWidth() - 32.0f, 180.0f);
             g.setColour(juce::Colours::white.withAlpha(0.05f)); g.fillRoundedRectangle(box, 14.0f);
             g.setColour(juce::Colours::white.withAlpha(0.16f)); g.drawRoundedRectangle(box, 14.0f, 1.2f);
             g.setColour(juce::Colours::white.withAlpha(0.68f)); g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
-            g.drawText("DRAG & DROP ONE-SHOTS HERE\n(.wav / .mp3 / .aif)\n\nPost sounds to gain views & famous comments!",
+            g.drawText("DRAG & DROP ONE-SHOTS HERE\n(.wav / .mp3 / .aif)\n\nTap posts to audition & gain famous comments!",
                        box.toNearestInt(), juce::Justification::centred);
             return;
         }
 
         const float cellW = (b.getWidth() - 36.0f) / 3.0f, cellH = 98.0f;
-        const int count = std::min(9, static_cast<int>(userPosts.size()));
+        const int count = std::min(9, static_cast<int>(profile.posts.size()));
         for (int i = 0; i < count; ++i)
         {
-            const auto& post = userPosts[userPosts.size() - 1 - static_cast<size_t>(i)];
+            const int postIndex = static_cast<int>(profile.posts.size()) - 1 - i;
+            const auto& post = profile.posts[static_cast<size_t>(postIndex)];
             auto r = juce::Rectangle<float>(12.0f + (i % 3) * (cellW + 6.0f), gridTop + (i / 3) * (cellH + 6.0f), cellW, cellH);
             g.setGradientFill(juce::ColourGradient(post.accent.withMultipliedBrightness(0.35f), r.getTopLeft(),
                                                    juce::Colour(0xff0b0e16), r.getBottomRight(), false));
             g.fillRoundedRectangle(r, 8.0f);
-            g.setColour(post.accent.withAlpha(0.45f)); g.drawRoundedRectangle(r, 8.0f, 1.0f);
+            g.setColour(post.accent.withAlpha(0.55f)); g.drawRoundedRectangle(r, 8.0f, 1.0f);
 
-            // Mini waveform bars
             g.setColour(post.accent);
             const float bw = (r.getWidth() - 12.0f) / 16.0f;
             for (int k = 0; k < 16; ++k)
             {
-                const float bh = post.wavePreview[k * 2] * 34.0f;
+                const float bh = post.wavePreview[static_cast<size_t>(k * 2)] * 34.0f;
                 g.fillRect(r.getX() + 6.0f + k * bw, r.getCentreY() - bh * 0.5f, bw - 1.5f, bh);
             }
 
@@ -876,43 +1025,52 @@ private:
         }
     }
 
-    // ==========================================================================
-    // Painting: 4. One-Shot Post Detail (Waveform + Celebrity Comments)
-    // ==========================================================================
     void paintPostDetail(juce::Graphics& g, juce::Rectangle<float> b)
     {
-        if (viewingPostIdx < 0 || viewingPostIdx >= static_cast<int>(userPosts.size())) return;
-        const auto& post = userPosts[static_cast<size_t>(viewingPostIdx)];
+        if (viewingPostIdx < 0 || viewingPostIdx >= static_cast<int>(profile.posts.size())) return;
+        const auto& post = profile.posts[static_cast<size_t>(viewingPostIdx)];
+        const float playProg = (auditioningPostIdx == viewingPostIdx && getAuditionProgress) ? getAuditionProgress() : 0.0f;
 
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
         g.drawText("ONE-SHOT POST", 78, 12, static_cast<int>(b.getWidth() - 96), 22, juce::Justification::left);
 
-        // Waveform Card
+        // Auditionable Waveform Card with Live Playhead
         auto card = juce::Rectangle<float>(14.0f, 44.0f, b.getWidth() - 28.0f, 140.0f);
         g.setGradientFill(juce::ColourGradient(post.accent.withMultipliedBrightness(0.32f), card.getTopLeft(),
                                                juce::Colour(0xff070a10), card.getBottomRight(), false));
         g.fillRoundedRectangle(card, 14.0f);
-        g.setColour(post.accent.withAlpha(0.5f)); g.drawRoundedRectangle(card, 14.0f, 1.2f);
+        g.setColour(post.accent.withAlpha(playProg > 0.001f ? 0.9f : 0.5f)); g.drawRoundedRectangle(card, 14.0f, 1.4f);
 
-        g.setColour(post.accent);
-        const float bw = (card.getWidth() - 24.0f) / 32.0f;
+        const float waveX = card.getX() + 12.0f, waveW = card.getWidth() - 24.0f;
+        const float bw = waveW / 32.0f;
         for (int k = 0; k < 32; ++k)
         {
-            const float bh = post.wavePreview[k] * (70.0f + audioPulse * 24.0f);
-            g.fillRoundedRectangle(card.getX() + 12.0f + k * bw, card.getCentreY() - bh * 0.5f, bw - 2.0f, bh, 2.0f);
+            const float normK = static_cast<float>(k) / 31.0f;
+            const bool played = (playProg > 0.001f && normK <= playProg);
+            g.setColour(played ? juce::Colours::white : post.accent);
+            const float bh = post.wavePreview[static_cast<size_t>(k)] * (70.0f + audioPulse * 24.0f);
+            g.fillRoundedRectangle(waveX + k * bw, card.getCentreY() - bh * 0.5f, bw - 2.0f, bh, 2.0f);
         }
+
+        if (playProg > 0.001f)
+        {
+            const float px = waveX + playProg * waveW;
+            g.setColour(juce::Colours::white);
+            g.drawVerticalLine(static_cast<int>(px), card.getY() + 24.0f, card.getBottom() - 24.0f);
+        }
+
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
         g.drawText(post.title, card.withHeight(28.0f).toNearestInt(), juce::Justification::centred);
         g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-        g.drawText(formatCount(post.views) + " Views   |   " + formatCount(post.likes) + " Likes",
+        g.drawText(formatCount(post.views) + " Views   |   " + formatCount(post.likes) + " Likes   |   Tap to Play",
                    card.withTrimmedTop(114.0f).toNearestInt(), juce::Justification::centred);
 
         // Comments Section
         g.setColour(juce::Colours::white.withAlpha(0.65f)); g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
-        g.drawText("COMMENTS (" + juce::String(post.comments.size()) + ")", 16, 196, 200, 18, juce::Justification::left);
+        g.drawText("COMMENTS (" + juce::String(post.comments.size()) + ")", 16, 232, 200, 18, juce::Justification::left);
 
-        float cy = 220.0f;
-        const int maxShow = std::min(7, static_cast<int>(post.comments.size()));
+        float cy = 256.0f;
+        const int maxShow = std::min(6, static_cast<int>(post.comments.size()));
         for (int i = 0; i < maxShow; ++i)
         {
             const auto& c = post.comments[post.comments.size() - 1 - static_cast<size_t>(i)];
@@ -926,17 +1084,12 @@ private:
         }
     }
 
-    // ==========================================================================
-    // Painting: 5. Livestream View (Live Oscilloscope + Famous Producer Chat!)
-    // ==========================================================================
     void paintLiveStream(juce::Graphics& g, juce::Rectangle<float> b)
     {
-        // Audio-reactive dark neon studio background
         g.setGradientFill(juce::ColourGradient(juce::Colour(0xff131024).brighter(audioPulse * 0.25f), b.getTopLeft(),
                                                juce::Colour(0xff05070c), b.getBottomRight(), false));
         g.fillRect(b);
 
-        // Full-Screen Live Oscilloscope Video Feed
         const float scopeMidY = b.getY() + b.getHeight() * 0.36f;
         g.setColour(juce::Colours::white.withAlpha(0.06f));
         g.drawHorizontalLine(static_cast<int>(scopeMidY), b.getX(), b.getRight());
@@ -946,16 +1099,13 @@ private:
         {
             const float x = b.getX() + (static_cast<float>(i) / static_cast<float>(liveWave.size() - 1)) * b.getWidth();
             const float amp = juce::jlimit(-1.0f, 1.0f, liveWave[i]);
-            const float idle = std::sin(animTime * 4.0f + i * 0.08f) * 0.03f;
+            const float idle = std::sin(animTime * 4.0f + static_cast<float>(i) * 0.08f) * 0.03f;
             const float y = scopeMidY - (amp + idle) * 115.0f;
             if (i == 0) wave.startNewSubPath(x, y); else wave.lineTo(x, y);
         }
-        g.setColour(juce::Colour(0xffec4899).withAlpha(0.32f));
-        g.strokePath(wave, juce::PathStrokeType(7.0f));
-        g.setColour(juce::Colour(0xff22d3ee));
-        g.strokePath(wave, juce::PathStrokeType(2.5f));
+        g.setColour(juce::Colour(0xffec4899).withAlpha(0.32f)); g.strokePath(wave, juce::PathStrokeType(7.0f));
+        g.setColour(juce::Colour(0xff22d3ee)); g.strokePath(wave, juce::PathStrokeType(2.5f));
 
-        // Top Live Bar: Flashing LIVE Badge + Viewer Count
         const float pulse = 0.5f + 0.5f * std::sin(animTime * 9.0f);
         auto livePill = juce::Rectangle<float>(12.0f, 12.0f, 54.0f, 24.0f);
         g.setColour(juce::Colour(0xffef4444).interpolatedWith(juce::Colour(0xfff43f5e), pulse));
@@ -969,9 +1119,8 @@ private:
         g.drawText(formatCount(liveViewers) + " watching", viewPill.toNearestInt(), juce::Justification::centred);
 
         g.setColour(juce::Colours::white.withAlpha(0.65f)); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-        g.drawText(myHandleEditor.getText() + "  |  " + getFameTierName(), 14, 42, static_cast<int>(b.getWidth() - 28), 16, juce::Justification::left);
+        g.drawText(profile.handle + "  |  " + profile.getFameTierName(), 14, 42, static_cast<int>(b.getWidth() - 28), 16, juce::Justification::left);
 
-        // Bottom Scrim + Scrolling Live Producer Chat
         g.setGradientFill(juce::ColourGradient(juce::Colours::transparentBlack, 0.0f, b.getBottom() - 285.0f,
                                                juce::Colours::black.withAlpha(0.88f), 0.0f, b.getBottom(), false));
         g.fillRect(b.withTrimmedTop(b.getHeight() - 285.0f));
@@ -988,13 +1137,12 @@ private:
             g.drawFittedText(m.text, 14, static_cast<int>(cy + 14), static_cast<int>(b.getWidth() - 56), 22, juce::Justification::topLeft, 2);
         }
 
-        // Rising Floating Hearts
         for (const auto& h : liveHearts)
             drawHeartIcon(g, h.x, h.y, h.size, h.col.withAlpha(h.alpha), true);
     }
 
     // ==========================================================================
-    // Upgraded 30fps Portrait Reel Animations & Photo Renderer
+    // Portrait Reel Animations & Overlays
     // ==========================================================================
     void drawRealPhotoReel(juce::Graphics& g, juce::Rectangle<float> area, int photoIdx)
     {
@@ -1013,7 +1161,6 @@ private:
 
         if (scene == 0)
         {
-            // Upgraded PS1 3D Grocery Aisle + Rolling Bouncing Oranges
             const float hy = b.getY() + b.getHeight() * 0.47f, cx = b.getCentreX();
             g.setGradientFill(juce::ColourGradient(juce::Colour(0xff4a473d), 0.0f, b.getY(), juce::Colour(0xff9a9687), 0.0f, hy, false));
             g.fillRect(b.withBottom(hy));
@@ -1038,14 +1185,12 @@ private:
             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
             g.drawText("DAIRY", static_cast<int>(dairy.getX()), static_cast<int>(dairy.getY() + 3), static_cast<int>(dairy.getWidth()), 16, juce::Justification::centred);
             for (int row = 0; row < 3; ++row)
-            {
-                const float sy = dairy.getY() + 26.0f + row * 31.0f;
                 for (int col = 0; col < 6; ++col)
                 {
                     g.setColour((row == 2 && col > 2) ? juce::Colour(0xfff59e0b) : juce::Colours::white);
-                    g.fillRoundedRectangle(dairy.getX() + 12.0f + col * 22.0f, sy + 4.0f, 14.0f, 16.0f, 2.0f);
+                    g.fillRoundedRectangle(dairy.getX() + 12.0f + col * 22.0f, dairy.getY() + 30.0f + row * 31.0f, 14.0f, 16.0f, 2.0f);
                 }
-            }
+
             auto shelf = juce::Rectangle<float>(cx + 12.0f, hy - 108.0f, b.getWidth() * 0.44f, 122.0f);
             g.setColour(juce::Colour(0xffd6d3c9)); g.fillRect(shelf);
             const juce::Colour bCols[4] = { juce::Colour(0xffdc2626), juce::Colour(0xfff59e0b), juce::Colour(0xff16a34a), juce::Colour(0xff2563eb) };
@@ -1111,7 +1256,7 @@ private:
                 float x = (i & 1) ? 1.0f : -1.0f, y = (i & 2) ? 1.0f : -1.0f, z = (i & 4) ? 1.0f : -1.0f;
                 float ry = y * std::cos(ax) - z * std::sin(ax), rz = y * std::sin(ax) + z * std::cos(ax);
                 float rx = x * std::cos(ay) + rz * std::sin(ay); rz = -x * std::sin(ay) + rz * std::cos(ay);
-                float persp = 3.2f / (4.4f - rz); pts[i] = { cx + rx * sz * persp, cy + ry * sz * persp };
+                float persp = 3.2f / (4.4f - rz); pts[static_cast<size_t>(i)] = { cx + rx * sz * persp, cy + ry * sz * persp };
             }
             const int edges[12][2] = { {0,1},{1,3},{3,2},{2,0},{4,5},{5,7},{7,6},{6,4},{0,4},{1,5},{2,6},{3,7} };
             g.setColour(accent); for (auto& e : edges) g.drawLine(pts[e[0]].x, pts[e[0]].y, pts[e[1]].x, pts[e[1]].y, 2.8f);
@@ -1169,7 +1314,7 @@ private:
     void drawReelsActionRail(juce::Graphics& g, juce::Rectangle<float> b, int cardIdx, int scroll)
     {
         const float rx = b.getRight() - 28.0f, baseY = b.getBottom() - 235.0f;
-        const bool liked = likedCards[cardIdx];
+        const bool liked = profile.likedCards[static_cast<size_t>(cardIdx)];
 
         drawHeartIcon(g, rx, baseY, 17.0f, liked ? juce::Colour(0xfff43f5e) : juce::Colours::white, liked);
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
@@ -1218,11 +1363,12 @@ private:
         g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
         g.drawText(getCreatorHandle(cardIdx), 46, static_cast<int>(yBase + 2), 114, 20, juce::Justification::left);
 
+        const bool isFollowing = profile.followedCards[static_cast<size_t>(cardIdx)];
         auto fBox = juce::Rectangle<float>(164.0f, yBase + 2.0f, 62.0f, 20.0f);
-        g.setColour(followedCards[cardIdx] ? juce::Colours::white.withAlpha(0.22f) : juce::Colour(0xff2563eb));
+        g.setColour(isFollowing ? juce::Colours::white.withAlpha(0.22f) : juce::Colour(0xff2563eb));
         g.fillRoundedRectangle(fBox, 6.0f);
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-        g.drawText(followedCards[cardIdx] ? "Following" : "Follow", fBox.toNearestInt(), juce::Justification::centred);
+        g.drawText(isFollowing ? "Following" : "Follow", fBox.toNearestInt(), juce::Justification::centred);
 
         g.setColour(juce::Colours::white.withAlpha(0.65f)); g.setFont(juce::FontOptions(10.0f));
         g.drawText("Tap @handle to view profile  |  Double-tap to like", 14, static_cast<int>(yBase + 28), static_cast<int>(b.getWidth() - 82), 14, juce::Justification::left);
@@ -1232,30 +1378,31 @@ private:
     }
 
     juce::AudioProcessorValueTreeState& apvts;
+    InstaMixProfileState& profile;
     std::function<float()> getAudioPeak;
     std::function<void(float*, int)> fetchScopeMono;
+    std::function<bool(const juce::File&)> auditionOneShot;
+    std::function<float()> getAuditionProgress;
 
     View currentView = View::Feed;
-    int viewingCreatorIdx = 0, viewingPostIdx = 0;
-    int myFollowers = 12, myFollowing = 14, liveViewers = 18, usageTicks = 0;
+    int viewingCreatorIdx = 0, viewingPostIdx = -1, auditioningPostIdx = -1;
+    int liveViewers = 18, usageTicks = 0;
 
     juce::TextButton loadPhotosBtn, modeBtn, resetBtn, prevBtn, nextBtn;
     juce::TextButton navFeedBtn, navPostBtn, navProfileBtn;
     juce::TextEditor myHandleEditor;
-    juce::TextButton goLiveBtn, addOneShotBtn, backBtn, creatorFollowBtn, endLiveBtn;
+    juce::TextButton goLiveBtn, addOneShotBtn, backBtn, creatorFollowBtn, playPostBtn, deletePostBtn, endLiveBtn;
 
     std::vector<juce::Image> userPhotos;
-    std::vector<UserPost> userPosts;
     std::deque<LiveChatMsg> liveChat;
     std::vector<FloatingHeart> liveHearts;
     std::array<float, 256> liveWave;
     std::unique_ptr<juce::FileChooser> fileChooser;
 
-    std::array<bool, 25> likedCards {};
-    std::array<bool, 25> followedCards {};
     bool isDragHovering = false;
     float animTime = 0.0f, audioPulse = 0.0f, slideOffset = 0.0f, slideVel = 0.0f, viewSlideX = 0.0f;
     float dragStartY = 0.0f, heartPopAlpha = 0.0f, liveChatTimer = 0.0f, toastTimer = 0.0f;
     juce::String toastMessage;
+    juce::Colour toastColour { 0xff22c55e };
     juce::Point<float> heartPopPos;
 };
