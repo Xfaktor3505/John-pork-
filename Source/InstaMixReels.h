@@ -1,4 +1,5 @@
 #pragma once
+#include "VideoReelPlayer.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <algorithm>
 #include <array>
@@ -140,7 +141,7 @@ struct InstaMixProfileState
 };
 
 // ==============================================================================
-// InstaMix Reels, Profiles, Live Oscilloscope Stream & Auditionable One-Shots
+// InstaMix Reels (Real MP4 Video Reels + Photos + Profiles + Go Live + One-Shots)
 // ==============================================================================
 class InstaMixReelsComponent : public juce::Component,
                                public juce::FileDragAndDropTarget
@@ -164,12 +165,14 @@ public:
 
     InstaMixReelsComponent(juce::AudioProcessorValueTreeState& state,
                            InstaMixProfileState& profileRef,
+                           VideoReelPlayer& videoPlayerRef,
                            std::function<float()> audioPeakProvider,
                            std::function<void(float*, int)> scopeMonoProvider = nullptr,
                            std::function<bool(const juce::File&)> auditionOneShotProvider = nullptr,
                            std::function<float()> auditionProgressProvider = nullptr)
         : apvts(state),
           profile(profileRef),
+          videoPlayer(videoPlayerRef),
           getAudioPeak(std::move(audioPeakProvider)),
           fetchScopeMono(std::move(scopeMonoProvider)),
           auditionOneShot(std::move(auditionOneShotProvider)),
@@ -178,10 +181,22 @@ public:
         liveWave.fill(0.0f);
 
         // Top Feed Controls
-        loadPhotosBtn.setButtonText("+ Photos");
-        loadPhotosBtn.setColour(juce::TextButton::buttonColourId, juce::Colours::black.withAlpha(0.55f));
-        loadPhotosBtn.onClick = [this] { openPhotoPicker(); };
-        addAndMakeVisible(loadPhotosBtn);
+        loadMediaBtn.setButtonText("+ Media");
+        loadMediaBtn.setColour(juce::TextButton::buttonColourId, juce::Colours::black.withAlpha(0.55f));
+        loadMediaBtn.onClick = [this] { openMediaPicker(); };
+        addAndMakeVisible(loadMediaBtn);
+
+        syncReelsBtn.setButtonText("Sync");
+        syncReelsBtn.setColour(juce::TextButton::buttonColourId, juce::Colours::black.withAlpha(0.55f));
+        syncReelsBtn.onClick = [this]
+        {
+            scanDefaultReelsFolder();
+            syncVideoPlayback(true);
+            showToast(userVideos.empty()
+                          ? "Drop .mp4 files in Documents\\TrapPhone\\Reels"
+                          : ("Loaded " + juce::String(userVideos.size()) + " Real Video Reels!"));
+        };
+        addAndMakeVisible(syncReelsBtn);
 
         modeBtn.setButtonText("A");
         modeBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xffe1306c));
@@ -211,6 +226,18 @@ public:
         nextBtn.setColour(juce::TextButton::buttonColourId, juce::Colours::black.withAlpha(0.45f));
         nextBtn.onClick = [this] { advanceScroll(1); };
         addAndMakeVisible(nextBtn);
+
+        muteBtn.setButtonText("MUTE");
+        muteBtn.setColour(juce::TextButton::buttonColourId, juce::Colours::black.withAlpha(0.65f));
+        muteBtn.onClick = [this]
+        {
+            const bool nextMuted = !videoPlayer.isMuted();
+            videoPlayer.setMuted(nextMuted);
+            muteBtn.setButtonText(nextMuted ? "MUTE" : "SFX");
+            muteBtn.setColour(juce::TextButton::buttonColourId,
+                              nextMuted ? juce::Colours::black.withAlpha(0.65f) : juce::Colour(0xff22c55e));
+        };
+        addAndMakeVisible(muteBtn);
 
         // Bottom Navigation Tabs
         auto styleNav = [this](juce::TextButton& b, const juce::String& t)
@@ -248,7 +275,7 @@ public:
         addOneShotBtn.onClick = [this] { openOneShotPicker(); };
         addChildComponent(addOneShotBtn);
 
-        // Sub-view Controls (Creator Profile / Post Detail / Live)
+        // Sub-view Controls
         backBtn.setButtonText("< Back");
         backBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1e293b));
         backBtn.onClick = [this]
@@ -296,10 +323,55 @@ public:
         endLiveBtn.onClick = [this] { switchView(View::MyProfile, -1.0f); };
         addChildComponent(endLiveBtn);
 
+        scanDefaultReelsFolder();
         updateControlVisibility();
     }
 
-    // Called passively by Plugin.cpp even when using other apps so TrapPhone grows your clout!
+    ~InstaMixReelsComponent() override
+    {
+        videoPlayer.stopPlayback();
+    }
+
+    // Called by Plugin.cpp whenever entering/exiting InstaMix or locking the phone
+    void setAppActive(bool active)
+    {
+        if (isAppOpen == active) return;
+        isAppOpen = active;
+        if (active && userVideos.empty())
+            scanDefaultReelsFolder();
+        syncVideoPlayback(true);
+    }
+
+    void scanDefaultReelsFolder()
+    {
+        userVideos.clear();
+        std::vector<juce::File> dirs;
+        auto addDir = [&](const juce::File& d)
+        {
+            if (d.isDirectory())
+            {
+                for (const auto& existing : dirs)
+                    if (existing == d) return;
+                dirs.push_back(d);
+            }
+        };
+
+        addDir(juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("TrapPhone").getChildFile("Reels"));
+        addDir(juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("OneDrive").getChildFile("Documents").getChildFile("TrapPhone").getChildFile("Reels"));
+        addDir(juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Documents").getChildFile("TrapPhone").getChildFile("Reels"));
+
+        for (const auto& dir : dirs)
+        {
+            auto files = dir.findChildFiles(juce::File::findFiles, false, "*.mp4;*.mov;*.m4v;*.wmv");
+            for (const auto& f : files)
+                userVideos.push_back(f);
+        }
+
+        std::sort(userVideos.begin(), userVideos.end(),
+                  [](const juce::File& a, const juce::File& b) { return a.getFileName().compareNatural(b.getFileName()) < 0; });
+        activeVideoIdx = -1;
+    }
+
     void registerTrapPhoneUsage(bool audioActive)
     {
         usageTicks++;
@@ -334,13 +406,14 @@ public:
         repaint();
     }
 
-    // --- Drag and Drop One-Shots (WAV/MP3/AIF/FLAC/OGG) or Photos (PNG/JPG) ---
+    // --- Drag and Drop Videos (MP4/MOV), Photos (PNG/JPG), or One-Shots (WAV/MP3) ---
     bool isInterestedInFileDrag(const juce::StringArray& files) override
     {
         for (const auto& f : files)
         {
             const auto low = f.toLowerCase();
-            if (low.endsWith(".wav") || low.endsWith(".mp3") || low.endsWith(".aif") || low.endsWith(".aiff") ||
+            if (VideoReelPlayer::isSupportedVideoFile(low) ||
+                low.endsWith(".wav") || low.endsWith(".mp3") || low.endsWith(".aif") || low.endsWith(".aiff") ||
                 low.endsWith(".flac") || low.endsWith(".ogg") || low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg"))
                 return true;
         }
@@ -353,12 +426,17 @@ public:
     void filesDropped(const juce::StringArray& files, int, int) override
     {
         isDragHovering = false;
-        bool addedAudio = false;
+        bool addedAudio = false, addedVideo = false;
         for (const auto& path : files)
         {
             juce::File f(path);
             const auto low = path.toLowerCase();
-            if (low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg"))
+            if (VideoReelPlayer::isSupportedVideoFile(low))
+            {
+                userVideos.push_back(f);
+                addedVideo = true;
+            }
+            else if (low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg"))
             {
                 if (auto img = juce::ImageFileFormat::loadFrom(f); img.isValid())
                     userPhotos.push_back(img);
@@ -370,7 +448,14 @@ public:
                 addedAudio = true;
             }
         }
-        if (addedAudio)
+        if (addedVideo)
+        {
+            activeVideoIdx = -1;
+            switchView(View::Feed, -1.0f);
+            syncVideoPlayback(true);
+            showToast("Loaded " + juce::String(userVideos.size()) + " Video Reels!");
+        }
+        else if (addedAudio)
         {
             viewingPostIdx = static_cast<int>(profile.posts.size()) - 1;
             auditionPostAt(viewingPostIdx);
@@ -385,7 +470,6 @@ public:
         const float pk = juce::jlimit(0.0f, 1.0f, getAudioPeak ? getAudioPeak() : 0.0f);
         audioPulse = audioPulse * 0.76f + pk * 0.24f;
 
-        // Smooth spring physics for Reel swiping & View sliding
         slideVel = (slideVel - slideOffset * 0.24f) * 0.62f;
         slideOffset += slideVel;
         if (std::abs(slideOffset) < 0.4f && std::abs(slideVel) < 0.4f) { slideOffset = 0.0f; slideVel = 0.0f; }
@@ -398,7 +482,9 @@ public:
 
         if (toastTimer > 0.0f) toastTimer = std::max(0.0f, toastTimer - 1.0f / 30.0f);
 
-        // Flashing GO LIVE button on MyProfile
+        if (currentView == View::Feed)
+            syncVideoPlayback(false);
+
         if (currentView == View::MyProfile)
         {
             const float flash = 0.5f + 0.5f * std::sin(animTime * 8.5f);
@@ -406,7 +492,6 @@ public:
                                 juce::Colour(0xffdc2626).interpolatedWith(juce::Colour(0xfff43f5e), flash));
         }
 
-        // Update Live Stream Oscilloscope, Viewers, Hearts & Producer Chat
         if (currentView == View::LiveStream)
         {
             if (fetchScopeMono) fetchScopeMono(liveWave.data(), static_cast<int>(liveWave.size()));
@@ -440,11 +525,13 @@ public:
     {
         const int w = getWidth(), h = getHeight();
 
-        loadPhotosBtn.setBounds(10, 38, 66, 22);
+        loadMediaBtn.setBounds(10, 38, 64, 22);
+        syncReelsBtn.setBounds(78, 38, 44, 22);
         modeBtn.setBounds(w - 74, 38, 26, 22);
         resetBtn.setBounds(w - 42, 38, 32, 22);
         prevBtn.setBounds(w - 36, 92, 26, 26);
         nextBtn.setBounds(w - 36, 124, 26, 26);
+        muteBtn.setBounds(w - 50, h - 108, 42, 22);
 
         const int navH = 34, navY = h - navH;
         const int tabW = w / 3;
@@ -523,7 +610,7 @@ public:
                 if (r.contains(e.position))
                 {
                     viewingPostIdx = static_cast<int>(profile.posts.size()) - 1 - i;
-                    auditionPostAt(viewingPostIdx); // Tap to immediately audition through FX chain!
+                    auditionPostAt(viewingPostIdx);
                     switchView(View::PostDetail, 1.0f);
                     return;
                 }
@@ -531,13 +618,8 @@ public:
         }
         else if (currentView == View::PostDetail)
         {
-            // Tap anywhere on the waveform card to replay the one-shot!
             auto card = juce::Rectangle<float>(14.0f, 44.0f, static_cast<float>(w) - 28.0f, 140.0f);
-            if (card.contains(e.position))
-            {
-                auditionPostAt(viewingPostIdx);
-                return;
-            }
+            if (card.contains(e.position)) { auditionPostAt(viewingPostIdx); return; }
         }
     }
 
@@ -579,7 +661,7 @@ public:
             g.setColour(juce::Colour(0xcc0f172a)); g.fillRect(b);
             g.setColour(juce::Colour(0xff38bdf8)); g.drawRoundedRectangle(b.reduced(12.0f), 14.0f, 3.0f);
             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(17.0f, juce::Font::bold));
-            g.drawText("DROP ONE-SHOTS OR PHOTOS\nTO POST & AUDITION", b.toNearestInt(), juce::Justification::centred);
+            g.drawText("DROP MP4 VIDEOS, PHOTOS,\nOR ONE-SHOTS HERE", b.toNearestInt(), juce::Justification::centred);
         }
 
         if (toastTimer > 0.0f)
@@ -587,7 +669,7 @@ public:
             const float a = juce::jlimit(0.0f, 1.0f, toastTimer * 1.5f);
             auto tb = juce::Rectangle<float>(20.0f, 70.0f, b.getWidth() - 40.0f, 28.0f);
             g.setColour(toastColour.withAlpha(0.92f * a)); g.fillRoundedRectangle(tb, 10.0f);
-            g.setColour(juce::Colours::white.withAlpha(a)); g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
+            g.setColour(juce::Colours::white.withAlpha(a)); g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
             g.drawText(toastMessage, tb.toNearestInt(), juce::Justification::centred);
         }
 
@@ -606,6 +688,28 @@ private:
 
     int getCurrentScroll() const { return static_cast<int>(std::round(apvts.getRawParameterValue("insta_scroll")->load())); }
 
+    void syncVideoPlayback(bool forceReload)
+    {
+        if (!isAppOpen || currentView != View::Feed || userVideos.empty())
+        {
+            if (videoRunning)
+            {
+                videoPlayer.stopPlayback();
+                videoRunning = false;
+                activeVideoIdx = -1;
+            }
+            return;
+        }
+
+        const int targetIdx = getCurrentScroll() % static_cast<int>(userVideos.size());
+        if (forceReload || !videoRunning || targetIdx != activeVideoIdx)
+        {
+            activeVideoIdx = targetIdx;
+            videoRunning = true;
+            videoPlayer.loadVideo(userVideos[static_cast<size_t>(targetIdx)]);
+        }
+    }
+
     void advanceScroll(int delta)
     {
         const int cur = getCurrentScroll();
@@ -616,6 +720,7 @@ private:
             slideVel = (delta > 0) ? -28.0f : 28.0f;
             setScroll(next);
             profile.gainFollowers(3 + (profile.followers / 250));
+            syncVideoPlayback(false);
         }
     }
 
@@ -623,6 +728,7 @@ private:
     {
         if (auto* p = apvts.getParameter("insta_scroll"))
             p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(val)));
+        syncVideoPlayback(false);
         repaint();
     }
 
@@ -631,6 +737,7 @@ private:
         currentView = v;
         viewSlideX = dir * 180.0f;
         updateControlVisibility();
+        syncVideoPlayback(false);
         repaint();
     }
 
@@ -642,8 +749,10 @@ private:
         const bool isDet  = (currentView == View::PostDetail);
         const bool isLive = (currentView == View::LiveStream);
 
-        loadPhotosBtn.setVisible(isFeed); modeBtn.setVisible(isFeed); resetBtn.setVisible(isFeed);
+        loadMediaBtn.setVisible(isFeed); syncReelsBtn.setVisible(isFeed);
+        modeBtn.setVisible(isFeed); resetBtn.setVisible(isFeed);
         prevBtn.setVisible(isFeed); nextBtn.setVisible(isFeed);
+        muteBtn.setVisible(isFeed && !userVideos.empty());
 
         navFeedBtn.setVisible(!isLive); navPostBtn.setVisible(!isLive); navProfileBtn.setVisible(!isLive);
         navFeedBtn.setColour(juce::TextButton::buttonColourId, isFeed ? juce::Colour(0xff272936) : juce::Colour(0xff11131a));
@@ -693,28 +802,52 @@ private:
         if (auditionOneShot)
         {
             if (auditionOneShot(juce::File(post.filePath)))
-            {
                 auditioningPostIdx = idx;
-            }
             else
-            {
                 showToast("File moved or missing on disk!", juce::Colour(0xffef4444));
-            }
         }
         repaint();
     }
 
-    void openPhotoPicker()
+    void openMediaPicker()
     {
-        fileChooser = std::make_unique<juce::FileChooser>("Select Photos for InstaMix", juce::File::getSpecialLocation(juce::File::userPicturesDirectory), "*.png;*.jpg;*.jpeg");
-        fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+        const auto startDir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("TrapPhone").getChildFile("Reels");
+        fileChooser = std::make_unique<juce::FileChooser>(
+            "Select Videos (.mp4/.mov) or Photos (.png/.jpg)",
+            startDir.isDirectory() ? startDir : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
+            "*.mp4;*.mov;*.m4v;*.wmv;*.png;*.jpg;*.jpeg");
+
+        fileChooser->launchAsync(
+            juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
             [this](const juce::FileChooser& fc)
             {
                 auto res = fc.getResults();
                 if (res.isEmpty()) return;
-                userPhotos.clear();
-                for (const auto& f : res) if (auto img = juce::ImageFileFormat::loadFrom(f); img.isValid()) userPhotos.push_back(img);
-                showToast("Loaded " + juce::String(userPhotos.size()) + " Real Photos!");
+                bool pickedVids = false, pickedPics = false;
+                for (const auto& f : res)
+                {
+                    if (VideoReelPlayer::isSupportedVideoFile(f.getFullPathName()))
+                    {
+                        if (!pickedVids) { userVideos.clear(); pickedVids = true; }
+                        userVideos.push_back(f);
+                    }
+                    else if (auto img = juce::ImageFileFormat::loadFrom(f); img.isValid())
+                    {
+                        if (!pickedPics) { userPhotos.clear(); pickedPics = true; }
+                        userPhotos.push_back(img);
+                    }
+                }
+                if (pickedVids)
+                {
+                    activeVideoIdx = -1;
+                    updateControlVisibility();
+                    syncVideoPlayback(true);
+                    showToast("Loaded " + juce::String(userVideos.size()) + " Real Videos!");
+                }
+                else if (pickedPics)
+                {
+                    showToast("Loaded " + juce::String(userPhotos.size()) + " Real Photos!");
+                }
                 repaint();
             });
     }
@@ -867,10 +1000,24 @@ private:
         const int cardIdx = scroll % 25;
 
         auto media = b.translated(0.0f, slideOffset);
-        if (!userPhotos.empty())
-            drawRealPhotoReel(g, media, scroll % static_cast<int>(userPhotos.size()));
-        else
-            drawAnimatedReel(g, media, cardIdx);
+        bool drewRealVideo = false;
+        if (!userVideos.empty())
+        {
+            auto frame = videoPlayer.getLatestFrame();
+            if (frame.isValid())
+            {
+                g.drawImage(frame, media, juce::RectanglePlacement(juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination));
+                drewRealVideo = true;
+            }
+        }
+
+        if (!drewRealVideo)
+        {
+            if (!userPhotos.empty())
+                drawRealPhotoReel(g, media, scroll % static_cast<int>(userPhotos.size()));
+            else
+                drawAnimatedReel(g, media, cardIdx);
+        }
 
         g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(0.72f), 0.0f, b.getY(),
                                                juce::Colours::transparentBlack, 0.0f, b.getY() + 86.0f, false));
@@ -888,7 +1035,7 @@ private:
                    bar.toNearestInt(), juce::Justification::centred);
 
         drawReelsActionRail(g, b, cardIdx, scroll);
-        drawCreatorOverlay(g, b, cardIdx);
+        drawCreatorOverlay(g, b, cardIdx, scroll);
 
         if (heartPopAlpha > 0.01f)
         {
@@ -1034,7 +1181,6 @@ private:
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
         g.drawText("ONE-SHOT POST", 78, 12, static_cast<int>(b.getWidth() - 96), 22, juce::Justification::left);
 
-        // Auditionable Waveform Card with Live Playhead
         auto card = juce::Rectangle<float>(14.0f, 44.0f, b.getWidth() - 28.0f, 140.0f);
         g.setGradientFill(juce::ColourGradient(post.accent.withMultipliedBrightness(0.32f), card.getTopLeft(),
                                                juce::Colour(0xff070a10), card.getBottomRight(), false));
@@ -1065,7 +1211,6 @@ private:
         g.drawText(formatCount(post.views) + " Views   |   " + formatCount(post.likes) + " Likes   |   Tap to Play",
                    card.withTrimmedTop(114.0f).toNearestInt(), juce::Justification::centred);
 
-        // Comments Section
         g.setColour(juce::Colours::white.withAlpha(0.65f)); g.setFont(juce::FontOptions(11.5f, juce::Font::bold));
         g.drawText("COMMENTS (" + juce::String(post.comments.size()) + ")", 16, 232, 200, 18, juce::Justification::left);
 
@@ -1142,7 +1287,7 @@ private:
     }
 
     // ==========================================================================
-    // Portrait Reel Animations & Overlays
+    // Fallback Animated Scenes, Photos & Reels Overlays
     // ==========================================================================
     void drawRealPhotoReel(juce::Graphics& g, juce::Rectangle<float> area, int photoIdx)
     {
@@ -1151,7 +1296,7 @@ private:
         const float panX = std::sin(animTime * 0.48f) * 12.0f;
         const float panY = std::cos(animTime * 0.36f) * 9.0f;
         auto zoomed = area.withSizeKeepingCentre(area.getWidth() * zoom, area.getHeight() * zoom).translated(panX, panY);
-        g.drawImage(img, zoomed, juce::RectanglePlacement::fillDestination);
+        g.drawImage(img, zoomed, juce::RectanglePlacement(juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination));
     }
 
     void drawAnimatedReel(juce::Graphics& g, juce::Rectangle<float> b, int cardIdx)
@@ -1164,14 +1309,6 @@ private:
             const float hy = b.getY() + b.getHeight() * 0.47f, cx = b.getCentreX();
             g.setGradientFill(juce::ColourGradient(juce::Colour(0xff4a473d), 0.0f, b.getY(), juce::Colour(0xff9a9687), 0.0f, hy, false));
             g.fillRect(b.withBottom(hy));
-            g.setColour(juce::Colour(0xffe2e8f0));
-            for (int k = 0; k < 2; ++k)
-            {
-                juce::Path l; const float s = (k == 0) ? -1.0f : 1.0f;
-                l.startNewSubPath(cx + s * 26.0f, b.getY() + 18.0f); l.lineTo(cx + s * 40.0f, b.getY() + 18.0f);
-                l.lineTo(cx + s * 24.0f, b.getY() + 92.0f); l.lineTo(cx + s * 16.0f, b.getY() + 92.0f); l.closeSubPath();
-                g.fillPath(l);
-            }
             g.setGradientFill(juce::ColourGradient(juce::Colour(0xffb8b8b2), 0.0f, hy, juce::Colour(0xffe5e5e0), 0.0f, b.getBottom(), false));
             g.fillRect(b.withTop(hy));
             g.setColour(juce::Colours::black.withAlpha(0.22f));
@@ -1184,29 +1321,11 @@ private:
             g.setColour(juce::Colour(0xffcbd5e1)); g.fillRect(dairy.reduced(6.0f, 22.0f).withBottom(dairy.getBottom() - 14.0f));
             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
             g.drawText("DAIRY", static_cast<int>(dairy.getX()), static_cast<int>(dairy.getY() + 3), static_cast<int>(dairy.getWidth()), 16, juce::Justification::centred);
-            for (int row = 0; row < 3; ++row)
-                for (int col = 0; col < 6; ++col)
-                {
-                    g.setColour((row == 2 && col > 2) ? juce::Colour(0xfff59e0b) : juce::Colours::white);
-                    g.fillRoundedRectangle(dairy.getX() + 12.0f + col * 22.0f, dairy.getY() + 30.0f + row * 31.0f, 14.0f, 16.0f, 2.0f);
-                }
-
-            auto shelf = juce::Rectangle<float>(cx + 12.0f, hy - 108.0f, b.getWidth() * 0.44f, 122.0f);
-            g.setColour(juce::Colour(0xffd6d3c9)); g.fillRect(shelf);
-            const juce::Colour bCols[4] = { juce::Colour(0xffdc2626), juce::Colour(0xfff59e0b), juce::Colour(0xff16a34a), juce::Colour(0xff2563eb) };
-            for (int row = 0; row < 4; ++row)
-                for (int col = 0; col < 5; ++col)
-                {
-                    g.setColour(bCols[(row + col) % 4]);
-                    g.fillRect(shelf.getX() + 6.0f + col * 26.0f, shelf.getY() + 8.0f + row * 28.0f, 20.0f, 20.0f);
-                }
 
             const float bounce = std::abs(std::sin(animTime * 4.8f));
             const float bx = cx - 8.0f + std::sin(animTime * 2.1f) * 38.0f;
             const float bGround = hy + 82.0f + std::sin(animTime * 1.4f) * 20.0f;
             const float by = bGround - bounce * (52.0f + audioPulse * 38.0f), br = 16.0f + audioPulse * 4.0f;
-            g.setColour(juce::Colours::black.withAlpha(0.28f * (1.0f - bounce * 0.5f)));
-            g.fillEllipse(bx - br * 0.9f, bGround + 10.0f, br * 1.8f, 7.0f);
             g.setGradientFill(juce::ColourGradient(juce::Colour(0xfffef08a), bx - 5.0f, by - 6.0f, juce::Colour(0xffca8a04), bx + br, by + br, true));
             g.fillEllipse(bx - br, by - br, br * 2.0f, br * 2.0f);
         }
@@ -1219,72 +1338,18 @@ private:
             const float sunR = 70.0f + audioPulse * 20.0f;
             g.setGradientFill(juce::ColourGradient(juce::Colour(0xfffde047), b.getCentreX(), hy - sunR, juce::Colour(0xffec4899), b.getCentreX(), hy + 10.0f, false));
             g.fillEllipse(b.getCentreX() - sunR, hy - sunR * 0.85f, sunR * 2.0f, sunR * 2.0f);
-            g.setColour(juce::Colour(0xff0f0524));
-            for (int s = 0; s < 5; ++s) g.fillRect(b.getCentreX() - sunR, hy - 6.0f - s * 11.0f, sunR * 2.0f, 3.0f);
             g.setColour(juce::Colour(0xffec4899).withAlpha(0.75f));
             for (int i = -5; i <= 5; ++i) g.drawLine(b.getCentreX() + i * 18.0f, hy, b.getCentreX() + i * 95.0f, b.getBottom(), 1.4f);
-            const float z = std::fmod(animTime * 2.0f, 1.0f);
-            for (int r = 0; r < 10; ++r) { float t = (r + z) / 10.0f; g.drawHorizontalLine(static_cast<int>(hy + t * t * (b.getBottom() - hy)), b.getX(), b.getRight()); }
         }
         else if (scene == 2)
         {
             g.fillAll(juce::Colour(0xff070a12));
             const float cx = b.getCentreX(), cy = b.getCentreY() - 20.0f;
             const float kick = std::pow(std::abs(std::sin(animTime * 5.2f)), 4.0f) * 0.45f + audioPulse * 0.9f;
-            for (int r = 0; r < 4; ++r)
-            {
-                float ph = std::fmod(animTime * 1.0f + r * 0.25f, 1.0f), rad = 75.0f + ph * 140.0f;
-                g.setColour(accent.withAlpha((1.0f - ph) * 0.5f)); g.drawEllipse(cx - rad, cy - rad, rad * 2.0f, rad * 2.0f, 3.0f);
-            }
             const float coneR = 96.0f + kick * 18.0f;
             g.setGradientFill(juce::ColourGradient(juce::Colour(0xff374151), cx - coneR, cy - coneR, juce::Colour(0xff090b10), cx + coneR, cy + coneR, true));
             g.fillEllipse(cx - coneR, cy - coneR, coneR * 2.0f, coneR * 2.0f);
             g.setColour(accent); g.drawEllipse(cx - coneR, cy - coneR, coneR * 2.0f, coneR * 2.0f, 3.0f);
-            const float capR = 38.0f + kick * 10.0f;
-            g.setColour(juce::Colour(0xff0f172a)); g.fillEllipse(cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
-            g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(15.0f, juce::Font::bold));
-            g.drawText("808", static_cast<int>(cx - 30), static_cast<int>(cy - 10), 60, 20, juce::Justification::centred);
-        }
-        else if (scene == 3)
-        {
-            g.setGradientFill(juce::ColourGradient(accent.withMultipliedBrightness(0.24f), b.getTopLeft(), juce::Colour(0xff05070e), b.getBottomRight(), false));
-            g.fillRect(b);
-            const float ax = animTime * 1.0f, ay = animTime * 1.35f, cx = b.getCentreX(), cy = b.getCentreY() - 25.0f, sz = 80.0f + audioPulse * 26.0f;
-            std::array<juce::Point<float>, 8> pts;
-            for (int i = 0; i < 8; ++i)
-            {
-                float x = (i & 1) ? 1.0f : -1.0f, y = (i & 2) ? 1.0f : -1.0f, z = (i & 4) ? 1.0f : -1.0f;
-                float ry = y * std::cos(ax) - z * std::sin(ax), rz = y * std::sin(ax) + z * std::cos(ax);
-                float rx = x * std::cos(ay) + rz * std::sin(ay); rz = -x * std::sin(ay) + rz * std::cos(ay);
-                float persp = 3.2f / (4.4f - rz); pts[static_cast<size_t>(i)] = { cx + rx * sz * persp, cy + ry * sz * persp };
-            }
-            const int edges[12][2] = { {0,1},{1,3},{3,2},{2,0},{4,5},{5,7},{7,6},{6,4},{0,4},{1,5},{2,6},{3,7} };
-            g.setColour(accent); for (auto& e : edges) g.drawLine(pts[e[0]].x, pts[e[0]].y, pts[e[1]].x, pts[e[1]].y, 2.8f);
-            g.setColour(juce::Colours::white); for (auto& p : pts) g.fillEllipse(p.x - 4.0f, p.y - 4.0f, 8.0f, 8.0f);
-        }
-        else if (scene == 4)
-        {
-            g.fillAll(juce::Colour(0xff030612));
-            const float cx = b.getCentreX(), cy = b.getCentreY() - 10.0f;
-            for (int i = 0; i < 64; ++i)
-            {
-                const float angle = i * 2.39996f, depth = std::fmod(animTime * (0.75f + audioPulse * 0.7f) + i * 0.016f, 1.0f);
-                const float r1 = depth * depth * 260.0f, r0 = std::max(0.0f, (depth - 0.06f) * (depth - 0.06f) * 260.0f);
-                g.setColour(accent.interpolatedWith(juce::Colours::white, depth).withAlpha(depth));
-                g.drawLine(cx + std::cos(angle) * r0, cy + std::sin(angle) * r0, cx + std::cos(angle) * r1, cy + std::sin(angle) * r1, 1.5f + depth * 2.5f);
-            }
-        }
-        else if (scene == 5)
-        {
-            g.setGradientFill(juce::ColourGradient(juce::Colour(0xff1c1917), b.getTopLeft(), juce::Colour(0xff09090b), b.getBottomRight(), false));
-            g.fillRect(b);
-            const float cx = b.getCentreX(), cy = b.getCentreY() - 24.0f, r = 115.0f;
-            g.setColour(juce::Colour(0xff0a0a0c)); g.fillEllipse(cx - r, cy - r, r * 2.0f, r * 2.0f);
-            g.setColour(juce::Colours::white.withAlpha(0.14f));
-            for (float gr = 48.0f; gr < r - 4.0f; gr += 9.0f) g.drawEllipse(cx - gr, cy - gr, gr * 2.0f, gr * 2.0f, 1.0f);
-            const float a = animTime * 2.8f;
-            g.setColour(accent); g.fillEllipse(cx - 38.0f, cy - 38.0f, 76.0f, 76.0f);
-            g.setColour(juce::Colours::white); g.drawLine(cx, cy, cx + std::cos(a) * 34.0f, cy + std::sin(a) * 34.0f, 3.0f);
         }
         else
         {
@@ -1295,7 +1360,6 @@ private:
                 const float h = (0.25f + 0.45f * std::abs(std::sin(animTime * 4.2f + i * 0.55f)) + audioPulse * 0.45f) * 210.0f;
                 auto col = juce::Colour::fromHSV(std::fmod(i / 14.0f + animTime * 0.12f, 1.0f), 0.85f, 0.95f, 0.9f);
                 g.setColour(col); g.fillRoundedRectangle(20.0f + i * bw, b.getCentreY() + 60.0f - h, bw - 5.0f, h, 4.0f);
-                g.setColour(col.withAlpha(0.25f)); g.fillRoundedRectangle(20.0f + i * bw, b.getCentreY() + 64.0f, bw - 5.0f, h * 0.35f, 4.0f);
             }
         }
     }
@@ -1313,7 +1377,7 @@ private:
 
     void drawReelsActionRail(juce::Graphics& g, juce::Rectangle<float> b, int cardIdx, int scroll)
     {
-        const float rx = b.getRight() - 28.0f, baseY = b.getBottom() - 235.0f;
+        const float rx = b.getRight() - 28.0f, baseY = b.getBottom() - 245.0f;
         const bool liked = profile.likedCards[static_cast<size_t>(cardIdx)];
 
         drawHeartIcon(g, rx, baseY, 17.0f, liked ? juce::Colour(0xfff43f5e) : juce::Colours::white, liked);
@@ -1337,7 +1401,7 @@ private:
         g.drawLine(disc.getCentreX(), disc.getCentreY(), disc.getCentreX() + std::cos(a) * 8.0f, disc.getCentreY() + std::sin(a) * 8.0f, 2.0f);
     }
 
-    void drawCreatorOverlay(juce::Graphics& g, juce::Rectangle<float> b, int cardIdx)
+    void drawCreatorOverlay(juce::Graphics& g, juce::Rectangle<float> b, int cardIdx, int scroll)
     {
         static const char* captions[25] = {
             "nobody said anything about the oranges", "John Pork is calling... do you answer?",
@@ -1370,29 +1434,41 @@ private:
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
         g.drawText(isFollowing ? "Following" : "Follow", fBox.toNearestInt(), juce::Justification::centred);
 
-        g.setColour(juce::Colours::white.withAlpha(0.65f)); g.setFont(juce::FontOptions(10.0f));
-        g.drawText("Tap @handle to view profile  |  Double-tap to like", 14, static_cast<int>(yBase + 28), static_cast<int>(b.getWidth() - 82), 14, juce::Justification::left);
+        juce::String subLine = "Tap @handle to view profile  |  Double-tap to like";
+        juce::String captionText = captions[cardIdx];
+        if (!userVideos.empty())
+        {
+            const int vIdx = scroll % static_cast<int>(userVideos.size());
+            subLine = "REEL " + juce::String(vIdx + 1) + "/" + juce::String(userVideos.size()) + "  ·  Real MP4 Video";
+            captionText = userVideos[static_cast<size_t>(vIdx)].getFileNameWithoutExtension();
+        }
+
+        g.setColour(juce::Colours::white.withAlpha(0.68f)); g.setFont(juce::FontOptions(10.0f));
+        g.drawText(subLine, 14, static_cast<int>(yBase + 28), static_cast<int>(b.getWidth() - 82), 14, juce::Justification::left);
 
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(12.0f));
-        g.drawFittedText(captions[cardIdx], 14, static_cast<int>(yBase + 46), static_cast<int>(b.getWidth() - 82), 34, juce::Justification::topLeft, 2);
+        g.drawFittedText(captionText, 14, static_cast<int>(yBase + 46), static_cast<int>(b.getWidth() - 82), 34, juce::Justification::topLeft, 2);
     }
 
     juce::AudioProcessorValueTreeState& apvts;
     InstaMixProfileState& profile;
+    VideoReelPlayer& videoPlayer;
     std::function<float()> getAudioPeak;
     std::function<void(float*, int)> fetchScopeMono;
     std::function<bool(const juce::File&)> auditionOneShot;
     std::function<float()> getAuditionProgress;
 
     View currentView = View::Feed;
-    int viewingCreatorIdx = 0, viewingPostIdx = -1, auditioningPostIdx = -1;
+    int viewingCreatorIdx = 0, viewingPostIdx = -1, auditioningPostIdx = -1, activeVideoIdx = -1;
     int liveViewers = 18, usageTicks = 0;
+    bool isAppOpen = false, videoRunning = false;
 
-    juce::TextButton loadPhotosBtn, modeBtn, resetBtn, prevBtn, nextBtn;
+    juce::TextButton loadMediaBtn, syncReelsBtn, modeBtn, resetBtn, prevBtn, nextBtn, muteBtn;
     juce::TextButton navFeedBtn, navPostBtn, navProfileBtn;
     juce::TextEditor myHandleEditor;
     juce::TextButton goLiveBtn, addOneShotBtn, backBtn, creatorFollowBtn, playPostBtn, deletePostBtn, endLiveBtn;
 
+    std::vector<juce::File> userVideos;
     std::vector<juce::Image> userPhotos;
     std::deque<LiveChatMsg> liveChat;
     std::vector<FloatingHeart> liveHearts;
