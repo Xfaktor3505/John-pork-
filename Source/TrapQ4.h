@@ -6,54 +6,90 @@
 #include <complex>
 #include <functional>
 #include <memory>
+#include <utility>
+#include <vector>
 
 // ==============================================================================
-// 1024-Point Radix-2 FFT with Pro-Q 4 +4.5 dB/oct Perceptual Tilt
+// Ultra-Fast Precomputed 1024-Point Radix-2 FFT (Zero Per-Frame Trig Overhead)
 // ==============================================================================
 struct TrapFFT1024
 {
     static constexpr int N = 1024;
 
+    struct Tables
+    {
+        std::array<float, N> hann {};
+        std::array<int, N> bitRev {};
+        std::array<std::complex<float>, N / 2> twiddles {};
+
+        Tables()
+        {
+            const float twoPi = 2.0f * juce::MathConstants<float>::pi;
+            for (int i = 0; i < N; ++i)
+                hann[i] = 0.5f * (1.0f - std::cos(twoPi * static_cast<float>(i) / static_cast<float>(N - 1)));
+
+            for (int i = 0; i < N; ++i)
+            {
+                int rev = 0, x = i;
+                for (int b = 0; b < 10; ++b) { rev = (rev << 1) | (x & 1); x >>= 1; }
+                bitRev[i] = rev;
+            }
+            for (int i = 0; i < N / 2; ++i)
+            {
+                const float ang = -twoPi * static_cast<float>(i) / static_cast<float>(N);
+                twiddles[i] = { std::cos(ang), std::sin(ang) };
+            }
+        }
+    };
+
+    static const Tables& getTables()
+    {
+        static const Tables t;
+        return t;
+    }
+
     static void computeMagnitudes(const float* timeDomain, float* outMagDb, double sampleRate, bool tilt = true)
     {
+        const auto& tbl = getTables();
         std::array<std::complex<float>, N> data;
-        for (int i = 0; i < N; ++i)
-            data[i] = { timeDomain[i] * 0.5f * (1.0f - std::cos(2.0f * juce::MathConstants<float>::pi * i / (N - 1))), 0.0f };
 
-        for (int i = 1, j = 0; i < N; ++i)
-        {
-            int bit = N >> 1;
-            for (; j & bit; bit >>= 1) j ^= bit;
-            j ^= bit;
-            if (i < j) std::swap(data[i], data[j]);
-        }
+        for (int i = 0; i < N; ++i)
+            data[tbl.bitRev[i]] = { timeDomain[i] * tbl.hann[i], 0.0f };
+
         for (int len = 2; len <= N; len <<= 1)
         {
-            const float ang = -2.0f * juce::MathConstants<float>::pi / len;
-            const std::complex<float> wlen(std::cos(ang), std::sin(ang));
+            const int half = len >> 1;
+            const int step = N / len;
             for (int i = 0; i < N; i += len)
             {
-                std::complex<float> w(1.0f, 0.0f);
-                for (int j = 0; j < len / 2; ++j)
+                for (int j = 0; j < half; ++j)
                 {
-                    auto u = data[i + j], v = data[i + j + len / 2] * w;
-                    data[i + j] = u + v; data[i + j + len / 2] = u - v; w *= wlen;
+                    const auto u = data[i + j];
+                    const auto v = data[i + j + half] * tbl.twiddles[j * step];
+                    data[i + j]        = u + v;
+                    data[i + j + half] = u - v;
                 }
             }
         }
-        const double sr = (sampleRate > 0.0) ? sampleRate : 44100.0;
+
+        const float sr = static_cast<float>((sampleRate > 0.0) ? sampleRate : 44100.0);
+        const float invScale = 1.0f / (static_cast<float>(N) * 0.25f);
+        const float binHz = sr / static_cast<float>(N);
+
         for (int i = 0; i < N / 2; ++i)
         {
-            float db = 20.0f * std::log10(std::max(1e-6f, std::abs(data[i]) / (N * 0.25f)));
+            const float re = data[i].real(), im = data[i].imag();
+            const float magSq = re * re + im * im;
+            float db = 10.0f * std::log10(std::max(1e-12f, magSq * invScale * invScale));
             if (tilt && i > 0)
-                db += static_cast<float>(4.5 * std::log2(std::max(20.0, i * sr / N) / 1000.0));
+                db += 4.5f * std::log2(std::max(20.0f, static_cast<float>(i) * binHz) * 0.001f);
             outMagDb[i] = juce::jlimit(-100.0f, 6.0f, db);
         }
     }
 };
 
 // ==============================================================================
-// Pure C++ Biquad Filter + Per-Band Stereo/M/S/L/R + 12/24 dB/oct Cascade
+// Pure C++ Biquad Filter (7 Shapes + Fast Precomputed Cos/Cos2 Magnitude Eval)
 // ==============================================================================
 struct TrapBiquad
 {
@@ -112,7 +148,8 @@ struct TrapBiquad
                 b0 = 1.0 + alpha * A; b1 = -2.0 * cosW0; b2 = 1.0 - alpha * A;
                 a0 = 1.0 + alpha / A; a1 = -2.0 * cosW0; a2 = 1.0 - alpha / A; break;
         }
-        b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0;
+        const double invA0 = 1.0 / a0;
+        b0 *= invA0; b1 *= invA0; b2 *= invA0; a1 *= invA0; a2 *= invA0;
     }
 
     inline float process(int ch, float in)
@@ -122,14 +159,18 @@ struct TrapBiquad
         return static_cast<float>(y);
     }
 
+    inline double getMagnitudeDbFast(double cosW, double cos2W) const
+    {
+        const double num = b0 * b0 + b1 * b1 + b2 * b2 + 2.0 * (b0 * b1 + b1 * b2) * cosW + 2.0 * b0 * b2 * cos2W;
+        const double den = 1.0 + a1 * a1 + a2 * a2 + 2.0 * (a1 + a1 * a2) * cosW + 2.0 * a2 * cos2W;
+        return 10.0 * std::log10(std::max(1e-12, num / std::max(1e-12, den)));
+    }
+
     double getMagnitudeDb(double freq, double sr) const
     {
         if (sr <= 0.0) return 0.0;
         const double w = 2.0 * juce::MathConstants<double>::pi * freq / sr;
-        const double cosW = std::cos(w), cos2W = std::cos(2.0 * w);
-        const double num = b0 * b0 + b1 * b1 + b2 * b2 + 2.0 * (b0 * b1 + b1 * b2) * cosW + 2.0 * b0 * b2 * cos2W;
-        const double den = 1.0 + a1 * a1 + a2 * a2 + 2.0 * (a1 + a1 * a2) * cosW + 2.0 * a2 * cos2W;
-        return 20.0 * std::log10(std::max(1e-6, std::sqrt(std::max(1e-12, num / std::max(1e-12, den)))));
+        return getMagnitudeDbFast(std::cos(w), std::cos(2.0 * w));
     }
 };
 
@@ -172,6 +213,12 @@ struct TrapEqBandDSP
         }
     }
 
+    inline double getMagDbFast(double cosW, double cos2W) const
+    {
+        if (!active) return 0.0;
+        return s1.getMagnitudeDbFast(cosW, cos2W) + (use24 ? s2.getMagnitudeDbFast(cosW, cos2W) : 0.0);
+    }
+
     double getMagDb(double freq, double sr) const
     {
         if (!active) return 0.0;
@@ -196,13 +243,11 @@ public:
         const auto accent = slider.findColour(juce::Slider::rotarySliderFillColourId);
         const bool isBipolar = slider.getProperties().getWithDefault("bipolar", false);
 
-        // Outer recessed halo ring
         const float ringR = r - 1.5f;
         juce::Path bg; bg.addCentredArc(cx, cy, ringR, ringR, 0.0f, startAngle, endAngle, true);
-        g.setColour(juce::Colours::white.withAlpha(0.11f));
+        g.setColour(juce::Colours::white.withAlpha(0.12f));
         g.strokePath(bg, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        // Active glowing arc (bipolar from 12 o'clock for Gain)
         juce::Path arc;
         if (isBipolar)
         {
@@ -214,44 +259,44 @@ public:
             arc.addCentredArc(cx, cy, ringR, ringR, 0.0f, startAngle, angle, true);
         }
         g.setColour(accent.withAlpha(0.32f));
-        g.strokePath(arc, juce::PathStrokeType(5.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath(arc, juce::PathStrokeType(5.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.setColour(accent);
         g.strokePath(arc, juce::PathStrokeType(2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-        // Flat matte Pro-Q 4 dark body
         const float bodyR = r - 4.5f;
-        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff25252d), cx, cy - bodyR,
-                                               juce::Colour(0xff141419), cx, cy + bodyR, false));
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff272631), cx, cy - bodyR,
+                                               juce::Colour(0xff131318), cx, cy + bodyR, false));
         g.fillEllipse(cx - bodyR, cy - bodyR, bodyR * 2.0f, bodyR * 2.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.10f));
+        g.setColour(juce::Colours::white.withAlpha(0.11f));
         g.drawEllipse(cx - bodyR, cy - bodyR, bodyR * 2.0f, bodyR * 2.0f, 1.0f);
 
-        // Crisp Pro-Q 4 indicator tick
         juce::Path tick;
         tick.addRoundedRectangle(-1.2f, -bodyR + 3.0f, 2.4f, bodyR * 0.36f, 1.2f);
         tick.applyTransform(juce::AffineTransform::rotation(angle).translated(cx, cy));
-        g.setColour(juce::Colours::white.withAlpha(0.92f));
+        g.setColour(juce::Colours::white.withAlpha(0.94f));
         g.fillPath(tick);
     }
 
     void drawButtonBackground(juce::Graphics& g, juce::Button& btn, const juce::Colour& bg, bool hover, bool down) override
     {
         auto r = btn.getLocalBounds().toFloat().reduced(0.5f);
-        auto c = down ? bg.brighter(0.15f) : (hover ? bg.brighter(0.08f) : bg);
+        auto c = down ? bg.brighter(0.16f) : (hover ? bg.brighter(0.08f) : bg);
         g.setColour(c);
         g.fillRoundedRectangle(r, 6.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.10f));
+        g.setColour(juce::Colours::white.withAlpha(0.11f));
         g.drawRoundedRectangle(r, 6.0f, 0.8f);
     }
 };
 
 // ==============================================================================
-// Trap·Q⁴ — Widescreen FabFilter Pro-Q 4 Replica Component
+// Trap·Q⁴ — Smooth 60fps Animated FabFilter Pro-Q 4 Replica
 // ==============================================================================
 class TrapQ4Component : public juce::Component
 {
 public:
     static constexpr int NumBands = 8;
+    static constexpr int CurvePts = 160;
+    static constexpr int SpecPts  = 112;
 
     TrapQ4Component(juce::AudioProcessorValueTreeState& state,
                     std::function<void(float*, float*)> getPrePostFFTBlocks,
@@ -266,8 +311,15 @@ public:
           hud(*this)
     {
         setLookAndFeel(&lnf);
+        setBufferedToImage(false);
+
         smoothedPre.fill(-100.0f);
         smoothedPost.fill(-100.0f);
+        peakHoldPost.fill(-100.0f);
+        animNodeRadius.fill(6.0f);
+        animNodeGlow.fill(0.0f);
+
+        rebuildCurveLUT(44100.0);
 
         auto styleTopBtn = [this](juce::TextButton& b, const juce::String& t)
         {
@@ -277,7 +329,7 @@ public:
             addAndMakeVisible(b);
         };
 
-        styleTopBtn(abBtn, "A/B");
+        styleTopBtn(abBtn, "A/b");
         abBtn.onClick = [this] { toggleAB(); };
 
         styleTopBtn(copyBtn, "Copy");
@@ -295,27 +347,29 @@ public:
         rangeBtn.onClick = [this]
         {
             rangeIdx = (rangeIdx + 1) % 3;
-            const float ranges[3] = { 6.0f, 12.0f, 30.0f };
-            displayRangeDb = ranges[rangeIdx];
-            rangeBtn.setButtonText(juce::String(static_cast<int>(displayRangeDb)) + " dB");
-            repaint();
+            static constexpr float ranges[3] = { 6.0f, 12.0f, 30.0f };
+            targetRangeDb = ranges[rangeIdx];
+            rangeBtn.setButtonText(juce::String(static_cast<int>(targetRangeDb)) + " dB");
         };
 
         styleTopBtn(homeBtn, "Phone Home");
         homeBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff27252e));
         homeBtn.onClick = [this] { if (exitToHome) exitToHome(); };
 
-        styleTopBtn(pianoBtn, "Keys");
-        pianoBtn.onClick = [this] { showPiano = !showPiano; resized(); repaint(); };
-
-        styleTopBtn(analyzerBtn, "Analyzer: Pre+Post");
-        analyzerBtn.onClick = [this]
+        styleTopBtn(sketchBtn, "Sketch");
+        sketchBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff231e30));
+        sketchBtn.setColour(juce::TextButton::textColourOffId, juce::Colour(0xffc084fc));
+        sketchBtn.onClick = [this]
         {
-            analyzerMode = (analyzerMode + 1) % 4;
-            const char* labels[4] = { "Analyzer: Pre+Post", "Analyzer: Post", "Analyzer: Pre", "Analyzer: Off" };
-            analyzerBtn.setButtonText(labels[analyzerMode]);
+            sketchMode = !sketchMode;
+            sketchPoints.clear();
+            sketchBtn.setColour(juce::TextButton::buttonColourId,
+                                sketchMode ? juce::Colour(0xff7e22ce) : juce::Colour(0xff231e30));
             repaint();
         };
+
+        styleTopBtn(pianoBtn, "Keys");
+        pianoBtn.onClick = [this] { showPiano = !showPiano; resized(); repaint(); };
 
         styleTopBtn(eqBypassBtn, "EQ: ON");
         eqBypassBtn.onClick = [this]
@@ -326,6 +380,14 @@ public:
                 p->setValueNotifyingHost(next ? 1.0f : 0.0f);
                 eqBypassBtn.setButtonText(next ? "EQ: ON" : "EQ: BYP");
             }
+        };
+
+        styleTopBtn(analyzerBtn, "Analyzer: Pre+Post");
+        analyzerBtn.onClick = [this]
+        {
+            analyzerMode = (analyzerMode + 1) % 4;
+            static const char* labels[4] = { "Analyzer: Pre+Post", "Analyzer: Post", "Analyzer: Pre", "Analyzer: Off" };
+            analyzerBtn.setButtonText(labels[analyzerMode]);
         };
 
         addAndMakeVisible(hud);
@@ -344,33 +406,89 @@ public:
         return juce::Colour(cols[idx % 8]);
     }
 
+    static juce::String freqToNoteName(float freq)
+    {
+        if (freq < 16.0f) return {};
+        const int midi = juce::jlimit(0, 127, static_cast<int>(std::round(69.0 + 12.0 * std::log2(freq / 440.0))));
+        static const char* names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        return juce::String(names[midi % 12]) + juce::String((midi / 12) - 1);
+    }
+
     void tick()
     {
+        animPhase += 0.06f;
+
+        // 1. Rebuild trig LUT only if sample rate changed
+        const double sr = fetchSR ? fetchSR() : 44100.0;
+        if (std::abs(sr - cachedSr) > 1.0)
+            rebuildCurveLUT(sr);
+
+        // 2. Smoothly morph display range (6 / 12 / 30 dB)
+        displayRangeDb += (targetRangeDb - displayRangeDb) * 0.22f;
+
+        // 3. Smoothly glide floating HUD horizontally toward selected band (spring physics)
+        if (graphRect.getWidth() > 50.0f && hud.isVisible())
+        {
+            const float bandX = freqToX(apvts.getRawParameterValue("eq_f" + juce::String(selectedBand))->load());
+            const float halfHud = hud.getWidth() * 0.5f;
+            const float targetHudX = juce::jlimit(graphRect.getX() + 8.0f,
+                                                  graphRect.getRight() - hud.getWidth() - 18.0f,
+                                                  bandX - halfHud);
+            hudAnimX += (targetHudX - hudAnimX) * 0.22f;
+            const int hudY = getHeight() - (showPiano ? 170 : 148);
+            hud.setTopLeftPosition(static_cast<int>(std::round(hudAnimX)), hudY);
+        }
+
+        // 4. Animate node hover/selection radii & hover preview opacity
+        for (int i = 0; i < NumBands; ++i)
+        {
+            const bool isSel = (i == selectedBand);
+            const bool isHov = (i == hoveredBand);
+            const float targetR = (draggingBand == i) ? 9.5f : (isSel ? 8.0f : (isHov ? 7.8f : 5.8f));
+            const float targetG = (isSel || isHov) ? 1.0f : 0.0f;
+            animNodeRadius[i] += (targetR - animNodeRadius[i]) * 0.28f;
+            animNodeGlow[i]   += (targetG - animNodeGlow[i]) * 0.24f;
+        }
+        const float targetPrevAlpha = (hoverInsideGraph && hoveredBand < 0 && draggingBand < 0 && !sketchMode) ? 1.0f : 0.0f;
+        hoverPreviewAlpha += (targetPrevAlpha - hoverPreviewAlpha) * 0.22f;
+
+        // 5. Fast Precomputed Pre+Post FFT (runs every other 60Hz tick = 30Hz FFT, 60Hz silky smoothing!)
         if (fetchFFT && analyzerMode != 3)
         {
-            float preBuf[TrapFFT1024::N], postBuf[TrapFFT1024::N];
-            float preDb[TrapFFT1024::N / 2], postDb[TrapFFT1024::N / 2];
-            fetchFFT(preBuf, postBuf);
-            const double sr = fetchSR ? fetchSR() : 44100.0;
-            TrapFFT1024::computeMagnitudes(preBuf, preDb, sr, true);
-            TrapFFT1024::computeMagnitudes(postBuf, postDb, sr, true);
+            if ((fftTickDiv++ & 1) == 0)
+            {
+                float preBuf[TrapFFT1024::N], postBuf[TrapFFT1024::N];
+                fetchFFT(preBuf, postBuf);
+                TrapFFT1024::computeMagnitudes(preBuf, latestPreDb.data(), sr, true);
+                TrapFFT1024::computeMagnitudes(postBuf, latestPostDb.data(), sr, true);
+            }
 
+            // Silky 60fps exponential ballistics + floating peak-hold trace
             for (int i = 0; i < TrapFFT1024::N / 2; ++i)
             {
-                smoothedPre[i]  = (preDb[i]  > smoothedPre[i])  ? (smoothedPre[i]  * 0.35f + preDb[i]  * 0.65f) : (smoothedPre[i]  * 0.88f + preDb[i]  * 0.12f);
-                smoothedPost[i] = (postDb[i] > smoothedPost[i]) ? (smoothedPost[i] * 0.35f + postDb[i] * 0.65f) : (smoothedPost[i] * 0.88f + postDb[i] * 0.12f);
+                const float preT = latestPreDb[i], postT = latestPostDb[i];
+                smoothedPre[i]  += (preT  - smoothedPre[i])  * (preT  > smoothedPre[i]  ? 0.42f : 0.11f);
+                smoothedPost[i] += (postT - smoothedPost[i]) * (postT > smoothedPost[i] ? 0.46f : 0.12f);
+
+                if (smoothedPost[i] > peakHoldPost[i])
+                    peakHoldPost[i] = smoothedPost[i];
+                else
+                    peakHoldPost[i] = std::max(-100.0f, peakHoldPost[i] - 0.14f);
             }
         }
+
+        // 6. Smooth Stereo Output Meter Ballistics
         if (fetchPeaks)
         {
             auto [pL, pR] = fetchPeaks();
-            meterL = std::max(pL, meterL * 0.84f);
-            meterR = std::max(pR, meterR * 0.84f);
+            meterL = (pL > meterL) ? (meterL * 0.35f + pL * 0.65f) : (meterL * 0.88f);
+            meterR = (pR > meterR) ? (meterR * 0.35f + pR * 0.65f) : (meterR * 0.88f);
             const float peakDb = juce::Decibels::gainToDecibels(std::max(1e-4f, std::max(pL, pR)));
             if (peakDb > peakHoldDb) peakHoldDb = peakDb;
-            else peakHoldDb = std::max(-60.0f, peakHoldDb - 0.18f);
+            else peakHoldDb = std::max(-60.0f, peakHoldDb - 0.12f);
         }
-        hud.refreshReadouts();
+
+        hud.syncLabelsOnly();
         repaint();
     }
 
@@ -385,13 +503,16 @@ public:
 
         rangeBtn.setBounds(w - 96, 48, 44, 22);
 
+        sketchBtn.setBounds(10, h - 54, 52, 22);
         pianoBtn.setBounds(10, h - 24, 46, 20);
         eqBypassBtn.setBounds(64, h - 24, 66, 20);
         analyzerBtn.setBounds(w - 255, h - 24, 134, 20);
 
-        const int hudW = 396, hudH = 128;
-        const int hudY = h - (showPiano ? 174 : 152);
-        hud.setBounds((w - 50) / 2 - hudW / 2, hudY, hudW, hudH);
+        const int hudW = 396, hudH = 124;
+        const int hudY = h - (showPiano ? 170 : 148);
+        if (hudAnimX <= 1.0f)
+            hudAnimX = static_cast<float>((w - 50) / 2 - hudW / 2);
+        hud.setBounds(static_cast<int>(hudAnimX), hudY, hudW, hudH);
     }
 
     void paint(juce::Graphics& g) override
@@ -402,11 +523,11 @@ public:
         graphRect = juce::Rectangle<float>(8.0f, topH + 2.0f, b.getWidth() - meterW - 14.0f, b.getHeight() - topH - botH - pianoH - 6.0f);
 
         // Obsidian Background
-        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff18171d), 0.0f, 0.0f,
-                                               juce::Colour(0xff111015), 0.0f, b.getHeight(), false));
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff19181f), 0.0f, 0.0f,
+                                               juce::Colour(0xff100f15), 0.0f, b.getHeight(), false));
         g.fillRect(b);
 
-        // 1. Top Bar + FabFilter-style Curved Wing Emblem
+        // 1. Top Header Wing
         g.setColour(juce::Colour(0xff131217));
         g.fillRect(0.0f, 0.0f, b.getWidth(), topH);
 
@@ -416,13 +537,12 @@ public:
         wing.cubicTo(295.0f, 36.0f, 275.0f, 38.0f, 240.0f, 38.0f);
         wing.lineTo(0.0f, 38.0f);
         wing.closeSubPath();
-        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff23212c), 0.0f, 0.0f,
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff252330), 0.0f, 0.0f,
                                                juce::Colour(0xff17161d), 0.0f, 38.0f, false));
         g.fillPath(wing);
         g.setColour(juce::Colours::white.withAlpha(0.10f));
         g.strokePath(wing, juce::PathStrokeType(1.0f));
 
-        // Binary 10101 emblem + trapfilter Trap·Q⁴
         g.setColour(juce::Colours::white.withAlpha(0.55f));
         g.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 8.0f, juce::Font::bold));
         g.drawMultiLineText("10101\n01101\n11001", 34, 13, 40, juce::Justification::left);
@@ -440,26 +560,25 @@ public:
         g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
         g.drawText("4", 248, 5, 16, 16, juce::Justification::left);
 
-        // Center Preset Name
         static const char* presetNames[6] = { "Default Setting", "Vocal Air", "808 Clean Sub", "Phone Box", "Master Smile", "Harshness Cut" };
-        g.setColour(juce::Colours::white.withAlpha(0.82f));
+        g.setColour(juce::Colours::white.withAlpha(0.84f));
         g.setFont(juce::FontOptions(12.5f));
         g.drawText(presetNames[presetIdx], 472, 8, 178, 22, juce::Justification::centred);
 
-        // 2. Main Frequency & dB Grid
+        // 2. Grid
         drawGrid(g);
 
-        // 3. Pre+Post Smooth Tilted FFT Spectrum Analyzer
-        drawAnalyzer(g);
+        // 3. Smooth Quadratic-Spline Pre+Post FFT + Floating Peak Hold
+        drawSmoothAnalyzer(g);
 
-        // 4. Rebuild local UI DSP snapshot & Draw Individual + Combined Gold EQ Curve
+        // 4. Fast LUT-Evaluated EQ Curves, Hover Ghost Curve, Sketch Stroke, Nodes & Tooltip
         updateUiDspSnapshot();
         drawEqCurvesAndNodes(g);
 
-        // 5. Right-Side Stereo Output Peak Meter
+        // 5. Right-Side Stereo Output Meter
         drawOutputMeter(g, juce::Rectangle<float>(b.getRight() - meterW + 4.0f, topH + 8.0f, meterW - 10.0f, graphRect.getHeight() - 8.0f));
 
-        // 6. Optional Musical Piano Keyboard Strip
+        // 6. Optional Piano Keyboard Strip
         if (showPiano)
             drawPianoStrip(g, juce::Rectangle<float>(graphRect.getX(), graphRect.getBottom() + 2.0f, graphRect.getWidth(), pianoH - 2.0f));
 
@@ -471,17 +590,28 @@ public:
 
         g.setColour(juce::Colours::white.withAlpha(0.68f));
         g.setFont(juce::FontOptions(11.5f));
-        g.drawText("Zero Latency", 150, static_cast<int>(b.getBottom() - 24), 100, 20, juce::Justification::left);
+        g.drawText(sketchMode ? "EQ Sketch Active (Draw!)" : "Zero Latency", 150, static_cast<int>(b.getBottom() - 24), 160, 20, juce::Justification::left);
 
-        // Center Insert pill
         auto pill = juce::Rectangle<float>(b.getCentreX() - 74.0f, b.getBottom() - 24.0f, 148.0f, 20.0f);
         g.setColour(juce::Colour(0xff1e1d24)); g.fillRoundedRectangle(pill, 8.0f);
         g.setColour(juce::Colours::white.withAlpha(0.75f));
         g.drawText("TrapPhone · Insert 1", pill.toNearestInt(), juce::Justification::centred);
 
         const float outDb = apvts.getRawParameterValue("eq_out")->load();
-        g.setColour(juce::Colours::white.withAlpha(0.75f));
         g.drawText("100%   " + juce::String(outDb, 1) + " dB", static_cast<int>(b.getRight() - 115), static_cast<int>(b.getBottom() - 24), 108, 20, juce::Justification::right);
+    }
+
+    void mouseMove(const juce::MouseEvent& e) override
+    {
+        hoverPos = e.position;
+        hoverInsideGraph = graphRect.contains(e.position);
+        hoveredBand = hoverInsideGraph ? findBandNodeAt(e.position) : -1;
+    }
+
+    void mouseExit(const juce::MouseEvent&) override
+    {
+        hoverInsideGraph = false;
+        hoveredBand = -1;
     }
 
     void mouseDown(const juce::MouseEvent& e) override
@@ -490,74 +620,98 @@ public:
         {
             const float freq = xToFreq(e.position.x);
             const int midi = static_cast<int>(std::round(69.0 + 12.0 * std::log2(freq / 440.0)));
-            const float snappedFreq = static_cast<float>(440.0 * std::pow(2.0, (midi - 69) / 12.0));
-            setBandParam(selectedBand, "eq_f", snappedFreq);
-            repaint();
+            setBandParam(selectedBand, "eq_f", static_cast<float>(440.0 * std::pow(2.0, (midi - 69) / 12.0)));
             return;
         }
 
         if (!graphRect.contains(e.position)) return;
 
-        int hit = findBandNodeAt(e.position);
+        if (sketchMode)
+        {
+            sketchPoints.clear();
+            sketchPoints.push_back(e.position);
+            return;
+        }
+
+        const int hit = findBandNodeAt(e.position);
         if (hit >= 0)
         {
             if (e.mods.isRightButtonDown())
             {
                 setBandParam(hit, "eq_en", 0.0f);
                 selectFirstActiveBand();
-                repaint();
                 return;
             }
             selectBand(hit);
             draggingBand = hit;
         }
+        else if (!e.mods.isRightButtonDown())
+        {
+            // Pro-Q 4 One-Motion Curve Drag: clicking on the golden line creates & drags a new band!
+            const float curveY = dbToY(evaluateTotalDbAtFreq(xToFreq(e.position.x)));
+            if (std::abs(e.position.y - curveY) < 22.0f)
+            {
+                const int slot = findFreeOrSelectedBand();
+                setBandParam(slot, "eq_en", 1.0f);
+                setBandParam(slot, "eq_f", xToFreq(e.position.x));
+                setBandParam(slot, "eq_g", yToDb(e.position.y));
+                selectBand(slot);
+                draggingBand = slot;
+            }
+        }
     }
 
     void mouseDoubleClick(const juce::MouseEvent& e) override
     {
-        if (!graphRect.contains(e.position)) return;
-        int hit = findBandNodeAt(e.position);
-        int target = hit;
-        if (target < 0)
-        {
-            for (int i = 0; i < NumBands; ++i)
-                if (apvts.getRawParameterValue("eq_en" + juce::String(i))->load() < 0.5f) { target = i; break; }
-            if (target < 0) target = selectedBand;
-        }
+        if (!graphRect.contains(e.position) || sketchMode) return;
+        int target = findBandNodeAt(e.position);
+        if (target < 0) target = findFreeOrSelectedBand();
         setBandParam(target, "eq_en", 1.0f);
         setBandParam(target, "eq_f", xToFreq(e.position.x));
         setBandParam(target, "eq_g", yToDb(e.position.y));
         selectBand(target);
-        repaint();
     }
 
     void mouseDrag(const juce::MouseEvent& e) override
     {
+        hoverPos = e.position;
+        if (sketchMode)
+        {
+            if (graphRect.contains(e.position)) sketchPoints.push_back(e.position);
+            return;
+        }
         if (draggingBand < 0) return;
         setBandParam(draggingBand, "eq_f", xToFreq(e.position.x));
         setBandParam(draggingBand, "eq_g", yToDb(e.position.y));
-        repaint();
     }
 
-    void mouseUp(const juce::MouseEvent&) override { draggingBand = -1; }
+    void mouseUp(const juce::MouseEvent&) override
+    {
+        if (sketchMode && sketchPoints.size() >= 6)
+        {
+            fitBandsToSketch();
+            sketchPoints.clear();
+            sketchMode = false;
+            sketchBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff231e30));
+        }
+        draggingBand = -1;
+    }
 
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
     {
         if (!graphRect.contains(e.position)) return;
-        const int target = (findBandNodeAt(e.position) >= 0) ? findBandNodeAt(e.position) : selectedBand;
+        const int hit = findBandNodeAt(e.position);
+        const int target = (hit >= 0) ? hit : selectedBand;
         const float curQ = apvts.getRawParameterValue("eq_q" + juce::String(target))->load();
         const float factor = (wheel.deltaY > 0.0f) ? 1.14f : (1.0f / 1.14f);
         setBandParam(target, "eq_q", juce::jlimit(0.1f, 18.0f, curQ * factor));
-        repaint();
     }
 
-    // --- Band Management Helpers (Used by HUD) ---
     void selectBand(int b)
     {
         selectedBand = juce::jlimit(0, NumBands - 1, b);
         hud.bindToBand(selectedBand);
         hud.setVisible(apvts.getRawParameterValue("eq_en" + juce::String(selectedBand))->load() > 0.5f);
-        repaint();
     }
 
     void selectFirstActiveBand()
@@ -575,7 +729,7 @@ public:
 
 private:
     // ==========================================================================
-    // Floating Curved HUD Panel (Exact Pro-Q 4 Arch Over Gain Knob)
+    // Floating Curved HUD Panel (Glides Smoothly Under Active Band)
     // ==========================================================================
     class FloatingBandHUD : public juce::Component
     {
@@ -611,7 +765,6 @@ private:
             {
                 const int cur = static_cast<int>(owner.apvts.getRawParameterValue("eq_t" + juce::String(bandIdx))->load());
                 owner.setBandParam(bandIdx, "eq_t", static_cast<float>((cur + 1) % 7));
-                refreshReadouts();
             };
 
             setupPill(slopeBtn, "12 dB/oct");
@@ -619,7 +772,6 @@ private:
             {
                 const int cur = static_cast<int>(owner.apvts.getRawParameterValue("eq_sl" + juce::String(bandIdx))->load());
                 owner.setBandParam(bandIdx, "eq_sl", static_cast<float>((cur + 1) % 2));
-                refreshReadouts();
             };
 
             setupPill(placeBtn, "Stereo");
@@ -627,14 +779,13 @@ private:
             {
                 const int cur = static_cast<int>(owner.apvts.getRawParameterValue("eq_pl" + juce::String(bandIdx))->load());
                 owner.setBandParam(bandIdx, "eq_pl", static_cast<float>((cur + 1) % 5));
-                refreshReadouts();
             };
 
             setupPill(prevBandBtn, "<");
-            prevBandBtn.onClick = [this] { owner.selectBand((bandIdx + NumBands - 1) % NumBands); owner.setBandParam(owner.selectedBand, "eq_en", 1.0f); owner.selectBand(owner.selectedBand); };
+            prevBandBtn.onClick = [this] { int n = (bandIdx + NumBands - 1) % NumBands; owner.setBandParam(n, "eq_en", 1.0f); owner.selectBand(n); };
 
             setupPill(nextBandBtn, ">");
-            nextBandBtn.onClick = [this] { owner.selectBand((bandIdx + 1) % NumBands); owner.setBandParam(owner.selectedBand, "eq_en", 1.0f); owner.selectBand(owner.selectedBand); };
+            nextBandBtn.onClick = [this] { int n = (bandIdx + 1) % NumBands; owner.setBandParam(n, "eq_en", 1.0f); owner.selectBand(n); };
 
             setupPill(deleteBtn, "X");
             deleteBtn.onClick = [this] { owner.setBandParam(bandIdx, "eq_en", 0.0f); owner.selectFirstActiveBand(); };
@@ -660,37 +811,39 @@ private:
             freqAtt = std::make_unique<SliderAtt>(owner.apvts, "eq_f" + idx, freqKnob);
             gainAtt = std::make_unique<SliderAtt>(owner.apvts, "eq_g" + idx, gainKnob);
             qAtt    = std::make_unique<SliderAtt>(owner.apvts, "eq_q" + idx, qKnob);
-            refreshReadouts();
+            syncLabelsOnly();
         }
 
-        void refreshReadouts()
+        void syncLabelsOnly()
         {
             static const char* shapes[7] = { "Bell", "Low Shelf", "Low Cut", "High Shelf", "High Cut", "Notch", "Band Pass" };
             static const char* slopes[2] = { "12 dB/oct", "24 dB/oct" };
             static const char* places[5] = { "Stereo", "Left", "Right", "Mid", "Side" };
 
             const juce::String idx(bandIdx);
-            shapeBtn.setButtonText(shapes[juce::jlimit(0, 6, static_cast<int>(owner.apvts.getRawParameterValue("eq_t" + idx)->load()))]);
-            slopeBtn.setButtonText(slopes[juce::jlimit(0, 1, static_cast<int>(owner.apvts.getRawParameterValue("eq_sl" + idx)->load()))]);
-            placeBtn.setButtonText(places[juce::jlimit(0, 4, static_cast<int>(owner.apvts.getRawParameterValue("eq_pl" + idx)->load()))]);
-            repaint();
+            const juce::String sTxt = shapes[juce::jlimit(0, 6, static_cast<int>(owner.apvts.getRawParameterValue("eq_t" + idx)->load()))];
+            const juce::String lTxt = slopes[juce::jlimit(0, 1, static_cast<int>(owner.apvts.getRawParameterValue("eq_sl" + idx)->load()))];
+            const juce::String pTxt = places[juce::jlimit(0, 4, static_cast<int>(owner.apvts.getRawParameterValue("eq_pl" + idx)->load()))];
+            if (shapeBtn.getButtonText() != sTxt) shapeBtn.setButtonText(sTxt);
+            if (slopeBtn.getButtonText() != lTxt) slopeBtn.setButtonText(lTxt);
+            if (placeBtn.getButtonText() != pTxt) placeBtn.setButtonText(pTxt);
         }
 
         void resized() override
         {
-            powerBtn.setBounds(10, 30, 22, 20);
-            shapeBtn.setBounds(10, 56, 76, 24);
-            slopeBtn.setBounds(10, 86, 76, 20);
+            powerBtn.setBounds(10, 28, 22, 20);
+            shapeBtn.setBounds(10, 54, 76, 24);
+            slopeBtn.setBounds(10, 84, 76, 20);
 
-            freqKnob.setBounds(96, 44, 54, 54);
-            gainKnob.setBounds(160, 28, 76, 76);
-            qKnob.setBounds(246, 44, 54, 54);
+            freqKnob.setBounds(96, 42, 54, 54);
+            gainKnob.setBounds(160, 26, 76, 76);
+            qKnob.setBounds(246, 42, 54, 54);
 
-            prevBandBtn.setBounds(312, 30, 18, 18);
-            nextBandBtn.setBounds(350, 30, 18, 18);
-            deleteBtn.setBounds(370, 30, 18, 18);
-            placeBtn.setBounds(312, 56, 74, 24);
-            invertBtn.setBounds(322, 86, 54, 20);
+            prevBandBtn.setBounds(312, 28, 18, 18);
+            nextBandBtn.setBounds(350, 28, 18, 18);
+            deleteBtn.setBounds(370, 28, 18, 18);
+            placeBtn.setBounds(312, 54, 74, 24);
+            invertBtn.setBounds(322, 84, 54, 20);
         }
 
         void paint(juce::Graphics& g) override
@@ -699,52 +852,47 @@ private:
             const float cx = b.getCentreX();
             const auto col = TrapQ4Component::getBandColour(bandIdx);
 
-            // Signature Pro-Q 4 Arched HUD Silhouette
             juce::Path hudPath;
-            hudPath.startNewSubPath(14.0f, 24.0f);
-            hudPath.lineTo(cx - 88.0f, 24.0f);
-            hudPath.cubicTo(cx - 42.0f, 24.0f, cx - 36.0f, 4.0f, cx, 4.0f);
-            hudPath.cubicTo(cx + 36.0f, 4.0f, cx + 42.0f, 24.0f, cx + 88.0f, 24.0f);
-            hudPath.lineTo(b.getRight() - 14.0f, 24.0f);
-            hudPath.quadraticTo(b.getRight(), 24.0f, b.getRight(), 38.0f);
+            hudPath.startNewSubPath(14.0f, 22.0f);
+            hudPath.lineTo(cx - 88.0f, 22.0f);
+            hudPath.cubicTo(cx - 42.0f, 22.0f, cx - 36.0f, 3.0f, cx, 3.0f);
+            hudPath.cubicTo(cx + 36.0f, 3.0f, cx + 42.0f, 22.0f, cx + 88.0f, 22.0f);
+            hudPath.lineTo(b.getRight() - 14.0f, 22.0f);
+            hudPath.quadraticTo(b.getRight(), 22.0f, b.getRight(), 36.0f);
             hudPath.lineTo(b.getRight(), b.getBottom() - 14.0f);
             hudPath.quadraticTo(b.getRight(), b.getBottom(), b.getRight() - 14.0f, b.getBottom());
             hudPath.lineTo(14.0f, b.getBottom());
             hudPath.quadraticTo(0.0f, b.getBottom(), 0.0f, b.getBottom() - 14.0f);
-            hudPath.lineTo(0.0f, 38.0f);
-            hudPath.quadraticTo(0.0f, 24.0f, 14.0f, 24.0f);
+            hudPath.lineTo(0.0f, 36.0f);
+            hudPath.quadraticTo(0.0f, 22.0f, 14.0f, 22.0f);
             hudPath.closeSubPath();
 
-            g.setGradientFill(juce::ColourGradient(juce::Colour(0xe8242230), cx, 4.0f,
-                                                   juce::Colour(0xf216151d), cx, b.getBottom(), false));
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xe8242230), cx, 3.0f,
+                                                   juce::Colour(0xf215141c), cx, b.getBottom(), false));
             g.fillPath(hudPath);
-
-            // Subtle band-colored ambient dome glow
-            g.setGradientFill(juce::ColourGradient(col.withAlpha(0.22f), cx, 8.0f,
-                                                   juce::Colours::transparentBlack, cx, 70.0f, true));
+            g.setGradientFill(juce::ColourGradient(col.withAlpha(0.24f), cx, 6.0f,
+                                                   juce::Colours::transparentBlack, cx, 68.0f, true));
             g.fillPath(hudPath);
-
-            g.setColour(juce::Colours::white.withAlpha(0.14f));
+            g.setColour(juce::Colours::white.withAlpha(0.15f));
             g.strokePath(hudPath, juce::PathStrokeType(1.1f));
 
-            // Readouts & Labels
             const juce::String idx(bandIdx);
             const float fVal = owner.apvts.getRawParameterValue("eq_f" + idx)->load();
             const float gVal = owner.apvts.getRawParameterValue("eq_g" + idx)->load();
             const float qVal = owner.apvts.getRawParameterValue("eq_q" + idx)->load();
 
-            g.setColour(juce::Colours::white.withAlpha(0.75f));
+            g.setColour(juce::Colours::white.withAlpha(0.78f));
             g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-            g.drawText(juce::String(gVal, 1) + " dB", static_cast<int>(cx - 35), 12, 70, 14, juce::Justification::centred);
-            g.drawText(juce::String(bandIdx + 1), 330, 30, 20, 18, juce::Justification::centred);
-            g.drawText(juce::String(qVal, 2), 246, 30, 54, 14, juce::Justification::centred);
+            g.drawText(juce::String(gVal, 1) + " dB", static_cast<int>(cx - 35), 10, 70, 14, juce::Justification::centred);
+            g.drawText(juce::String(bandIdx + 1), 330, 28, 20, 18, juce::Justification::centred);
+            g.drawText(juce::String(qVal, 2), 246, 28, 54, 14, juce::Justification::centred);
 
             g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
-            g.setColour(juce::Colours::white.withAlpha(0.65f));
+            g.setColour(juce::Colours::white.withAlpha(0.66f));
             g.drawText(fVal >= 1000.0f ? (juce::String(fVal / 1000.0f, 2) + "k") : (juce::String(static_cast<int>(fVal)) + " Hz"),
-                       90, 99, 66, 13, juce::Justification::centred);
-            g.drawText("GAIN", 160, 106, 76, 13, juce::Justification::centred);
-            g.drawText("Q", 246, 99, 54, 13, juce::Justification::centred);
+                       90, 97, 66, 13, juce::Justification::centred);
+            g.drawText("GAIN", 160, 103, 76, 13, juce::Justification::centred);
+            g.drawText("Q", 246, 97, 54, 13, juce::Justification::centred);
         }
 
     private:
@@ -756,11 +904,41 @@ private:
         std::unique_ptr<SliderAtt> freqAtt, gainAtt, qAtt;
     };
 
-    // --- Coordinate Conversions ---
-    float freqToX(float f) const { return graphRect.getX() + (std::log10(juce::jlimit(20.0f, 20000.0f, f) / 20.0f) / 3.0f) * graphRect.getWidth(); }
-    float xToFreq(float x) const { return 20.0f * std::pow(1000.0f, juce::jlimit(0.0f, 1.0f, (x - graphRect.getX()) / graphRect.getWidth())); }
-    float dbToY(float db) const { return graphRect.getCentreY() - (db / displayRangeDb) * (graphRect.getHeight() * 0.45f); }
-    float yToDb(float y) const { return juce::jlimit(-30.0f, 30.0f, (graphRect.getCentreY() - y) / (graphRect.getHeight() * 0.45f) * displayRangeDb); }
+    // --- Precomputed LUT for Zero-Lag Curve & Analyzer Rendering ---
+    void rebuildCurveLUT(double sr)
+    {
+        cachedSr = (sr > 0.0) ? sr : 44100.0;
+        const double twoPiOverSr = 2.0 * juce::MathConstants<double>::pi / cachedSr;
+        for (int i = 0; i <= CurvePts; ++i)
+        {
+            const double norm = static_cast<double>(i) / CurvePts;
+            const double f = 20.0 * std::pow(1000.0, norm);
+            const double w = f * twoPiOverSr;
+            curveFreqLUT[i] = f;
+            curveCosW[i]    = std::cos(w);
+            curveCos2W[i]   = std::cos(2.0 * w);
+        }
+        // Precompute smooth log-spaced FFT bin indices for 112-point spline analyzer
+        for (int i = 0; i < SpecPts; ++i)
+        {
+            const double norm = static_cast<double>(i) / (SpecPts - 1);
+            const double f = 20.0 * std::pow(1000.0, norm);
+            specBinFloat[i] = static_cast<float>(juce::jlimit(1.0, static_cast<double>(TrapFFT1024::N / 2 - 2),
+                                                              f * TrapFFT1024::N / cachedSr));
+        }
+    }
+
+    float freqToX(float f) const { return graphRect.getX() + (std::log10(juce::jlimit(20.0f, 20000.0f, f) * 0.05f) * 0.3333333f) * graphRect.getWidth(); }
+    float xToFreq(float x) const { return 20.0f * std::pow(1000.0f, juce::jlimit(0.0f, 1.0f, (x - graphRect.getX()) / std::max(1.0f, graphRect.getWidth()))); }
+    float dbToY(float db) const { return graphRect.getCentreY() - (db / std::max(1.0f, displayRangeDb)) * (graphRect.getHeight() * 0.45f); }
+    float yToDb(float y) const { return juce::jlimit(-30.0f, 30.0f, (graphRect.getCentreY() - y) / std::max(1.0f, graphRect.getHeight() * 0.45f) * displayRangeDb); }
+
+    int findFreeOrSelectedBand() const
+    {
+        for (int i = 0; i < NumBands; ++i)
+            if (apvts.getRawParameterValue("eq_en" + juce::String(i))->load() < 0.5f) return i;
+        return selectedBand;
+    }
 
     int findBandNodeAt(juce::Point<float> pt) const
     {
@@ -777,11 +955,35 @@ private:
         return best;
     }
 
+    float evaluateTotalDbAtFreq(float f) const
+    {
+        double sum = 0.0;
+        for (int b = 0; b < NumBands; ++b) sum += uiBands[b].getMagDb(f, cachedSr);
+        return static_cast<float>(juce::jlimit(-36.0, 36.0, sum));
+    }
+
+    void fitBandsToSketch()
+    {
+        // Fit 5 clean Bell bands evenly sampled along the user's drawn sketch!
+        const int numFit = 5;
+        for (int i = 0; i < NumBands; ++i) setBandParam(i, "eq_en", 0.0f);
+        for (int b = 0; b < numFit; ++b)
+        {
+            const size_t idx = (b * (sketchPoints.size() - 1)) / (numFit - 1);
+            const auto pt = sketchPoints[idx];
+            setBandParam(b, "eq_en", 1.0f);
+            setBandParam(b, "eq_t", 0.0f);
+            setBandParam(b, "eq_f", xToFreq(pt.x));
+            setBandParam(b, "eq_g", juce::jlimit(-18.0f, 18.0f, yToDb(pt.y)));
+            setBandParam(b, "eq_q", 1.2f);
+        }
+        selectBand(2);
+    }
+
     void drawGrid(juce::Graphics& g)
     {
-        // Vertical log grid lines
-        static constexpr float majorFreqs[] = { 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000 };
-        static const char* freqLabels[]     = { "20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k" };
+        static constexpr float majorFreqs[10] = { 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000 };
+        static const char* freqLabels[10]     = { "20", "50", "100", "200", "500", "1k", "2k", "5k", "10k", "20k" };
 
         g.setFont(juce::FontOptions(10.5f));
         for (int i = 0; i < 10; ++i)
@@ -793,12 +995,12 @@ private:
             g.drawText(freqLabels[i], static_cast<int>(x - 18), static_cast<int>(graphRect.getBottom() - 16), 36, 14, juce::Justification::centred);
         }
 
-        // Horizontal dB lines + Gold EQ Scale + Grey Analyzer Scale
-        const float step = (displayRangeDb <= 6.0f) ? 2.0f : (displayRangeDb <= 12.0f ? 3.0f : 6.0f);
-        for (float db = -displayRangeDb; db <= displayRangeDb + 0.1f; db += step)
+        const float step = (targetRangeDb <= 6.0f) ? 2.0f : (targetRangeDb <= 12.0f ? 3.0f : 6.0f);
+        for (float db = -targetRangeDb; db <= targetRangeDb + 0.1f; db += step)
         {
             const float y = dbToY(db);
-            g.setColour(juce::Colours::white.withAlpha(std::abs(db) < 0.01f ? 0.14f : 0.045f));
+            if (y < graphRect.getY() || y > graphRect.getBottom()) continue;
+            g.setColour(juce::Colours::white.withAlpha(std::abs(db) < 0.01f ? 0.15f : 0.045f));
             g.drawHorizontalLine(static_cast<int>(y), graphRect.getX(), graphRect.getRight());
 
             g.setColour(juce::Colour(0xffeab308).withAlpha(0.85f));
@@ -807,51 +1009,77 @@ private:
             g.drawText(txt, static_cast<int>(graphRect.getRight() - 62), static_cast<int>(y - 7), 28, 14, juce::Justification::right);
         }
 
-        g.setColour(juce::Colours::white.withAlpha(0.35f));
+        g.setColour(juce::Colours::white.withAlpha(0.34f));
         g.setFont(juce::FontOptions(9.5f));
         for (int aDb = 0; aDb >= -100; aDb -= 10)
         {
-            const float norm = static_cast<float>(aDb + 100) / 100.0f;
+            const float norm = static_cast<float>(aDb + 100) * 0.01f;
             const float y = graphRect.getBottom() - 16.0f - norm * (graphRect.getHeight() - 30.0f);
             g.drawText(juce::String(aDb), static_cast<int>(graphRect.getRight() - 28), static_cast<int>(y - 6), 24, 12, juce::Justification::right);
         }
     }
 
-    void drawAnalyzer(juce::Graphics& g)
+    void drawSmoothAnalyzer(juce::Graphics& g)
     {
         if (analyzerMode == 3) return;
-        const double sr = fetchSR ? fetchSR() : 44100.0;
 
-        auto drawSpec = [&](const std::array<float, TrapFFT1024::N / 2>& data, juce::Colour fillCol, juce::Colour lineCol)
+        auto buildSpline = [&](const std::array<float, TrapFFT1024::N / 2>& data, bool closeFill) -> juce::Path
         {
-            juce::Path p; bool started = false;
-            for (int bin = 1; bin < TrapFFT1024::N / 2; ++bin)
+            juce::Path p;
+            float prevX = graphRect.getX(), prevY = graphRect.getBottom();
+            for (int i = 0; i < SpecPts; ++i)
             {
-                const float f = static_cast<float>(bin * sr / TrapFFT1024::N);
-                if (f < 20.0f || f > 20000.0f) continue;
-                const float x = freqToX(f);
-                const float normY = juce::jlimit(0.0f, 1.0f, (data[bin] + 100.0f) / 100.0f);
+                const float bf = specBinFloat[i];
+                const int b0 = static_cast<int>(bf);
+                const float frac = bf - static_cast<float>(b0);
+                // Sample smoothly across neighboring bins for silky Pro-Q 4 shape
+                const float db = data[b0] * (1.0f - frac) + data[b0 + 1] * frac;
+                const float normX = static_cast<float>(i) / static_cast<float>(SpecPts - 1);
+                const float x = graphRect.getX() + normX * graphRect.getWidth();
+                const float normY = juce::jlimit(0.0f, 1.0f, (db + 100.0f) * 0.01f);
                 const float y = graphRect.getBottom() - 16.0f - normY * (graphRect.getHeight() - 30.0f);
-                if (!started) { p.startNewSubPath(x, graphRect.getBottom()); p.lineTo(x, y); started = true; }
-                else p.lineTo(x, y);
+
+                if (i == 0)
+                {
+                    if (closeFill) { p.startNewSubPath(x, graphRect.getBottom()); p.lineTo(x, y); }
+                    else p.startNewSubPath(x, y);
+                }
+                else
+                {
+                    const float midX = 0.5f * (prevX + x), midY = 0.5f * (prevY + y);
+                    p.quadraticTo(prevX, prevY, midX, midY);
+                }
+                prevX = x; prevY = y;
             }
-            if (started)
-            {
-                p.lineTo(graphRect.getRight(), graphRect.getBottom()); p.closeSubPath();
-                g.setColour(fillCol); g.fillPath(p);
-                g.setColour(lineCol); g.strokePath(p, juce::PathStrokeType(1.1f));
-            }
+            p.lineTo(prevX, prevY);
+            if (closeFill) { p.lineTo(graphRect.getRight(), graphRect.getBottom()); p.closeSubPath(); }
+            return p;
         };
 
         if (analyzerMode == 0 || analyzerMode == 2)
-            drawSpec(smoothedPre, juce::Colour(0xff94a3b8).withAlpha(0.10f), juce::Colour(0xff94a3b8).withAlpha(0.28f));
+        {
+            auto prePath = buildSpline(smoothedPre, true);
+            g.setColour(juce::Colour(0xff94a3b8).withAlpha(0.08f)); g.fillPath(prePath);
+            g.setColour(juce::Colour(0xff94a3b8).withAlpha(0.24f)); g.strokePath(prePath, juce::PathStrokeType(1.0f));
+        }
         if (analyzerMode == 0 || analyzerMode == 1)
-            drawSpec(smoothedPost, juce::Colour(0xffe2e8f0).withAlpha(0.14f), juce::Colour(0xfff8fafc).withAlpha(0.42f));
+        {
+            auto postPath = buildSpline(smoothedPost, true);
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xffe2e8f0).withAlpha(0.20f), 0.0f, graphRect.getY() + 40.0f,
+                                                   juce::Colour(0xffe2e8f0).withAlpha(0.02f), 0.0f, graphRect.getBottom(), false));
+            g.fillPath(postPath);
+            g.setColour(juce::Colour(0xfff8fafc).withAlpha(0.45f));
+            g.strokePath(postPath, juce::PathStrokeType(1.25f));
+
+            // Translucent floating Peak Hold ghost line (Pro-Q 4 signature)
+            auto holdLine = buildSpline(peakHoldPost, false);
+            g.setColour(juce::Colour(0xfffacc15).withAlpha(0.20f));
+            g.strokePath(holdLine, juce::PathStrokeType(1.0f));
+        }
     }
 
     void updateUiDspSnapshot()
     {
-        const double sr = fetchSR ? fetchSR() : 44100.0;
         const bool eqOn = apvts.getRawParameterValue("eq_on")->load() > 0.5f;
         for (int b = 0; b < NumBands; ++b)
         {
@@ -860,7 +1088,7 @@ private:
                               static_cast<int>(apvts.getRawParameterValue("eq_t" + idx)->load()),
                               static_cast<int>(apvts.getRawParameterValue("eq_sl" + idx)->load()),
                               static_cast<int>(apvts.getRawParameterValue("eq_pl" + idx)->load()),
-                              sr,
+                              cachedSr,
                               apvts.getRawParameterValue("eq_f" + idx)->load(),
                               apvts.getRawParameterValue("eq_q" + idx)->load(),
                               apvts.getRawParameterValue("eq_g" + idx)->load());
@@ -869,68 +1097,113 @@ private:
 
     void drawEqCurvesAndNodes(juce::Graphics& g)
     {
-        const double sr = fetchSR ? fetchSR() : 44100.0;
         const float zeroY = dbToY(0.0f);
-        const int steps = 220;
 
-        // Selected band tinted translucent fill (exact Pro-Q 4 green glow in screenshot)
-        if (uiBands[selectedBand].active)
+        // 1. Selected band translucent colored fill + faint individual band curves
+        for (int b = 0; b < NumBands; ++b)
         {
-            juce::Path bandFill;
-            for (int i = 0; i <= steps; ++i)
+            if (!uiBands[b].active) continue;
+            const bool sel = (b == selectedBand);
+            juce::Path bp;
+            for (int i = 0; i <= CurvePts; ++i)
             {
-                const float norm = static_cast<float>(i) / steps;
-                const double freq = 20.0 * std::pow(1000.0, norm);
-                const float x = graphRect.getX() + norm * graphRect.getWidth();
-                const float y = dbToY(static_cast<float>(juce::jlimit(-36.0, 36.0, uiBands[selectedBand].getMagDb(freq, sr))));
-                if (i == 0) { bandFill.startNewSubPath(x, zeroY); bandFill.lineTo(x, y); }
-                else bandFill.lineTo(x, y);
+                const float x = graphRect.getX() + (static_cast<float>(i) / CurvePts) * graphRect.getWidth();
+                const float y = dbToY(static_cast<float>(juce::jlimit(-36.0, 36.0, uiBands[b].getMagDbFast(curveCosW[i], curveCos2W[i]))));
+                if (i == 0) { if (sel) { bp.startNewSubPath(x, zeroY); bp.lineTo(x, y); } else bp.startNewSubPath(x, y); }
+                else bp.lineTo(x, y);
             }
-            bandFill.lineTo(graphRect.getRight(), zeroY);
-            bandFill.closeSubPath();
-            const auto bCol = getBandColour(selectedBand);
-            g.setGradientFill(juce::ColourGradient(bCol.withAlpha(0.24f), 0.0f, graphRect.getY(),
-                                                   bCol.withAlpha(0.03f), 0.0f, zeroY, false));
-            g.fillPath(bandFill);
+            const auto col = getBandColour(b);
+            if (sel)
+            {
+                bp.lineTo(graphRect.getRight(), zeroY);
+                bp.closeSubPath();
+                g.setGradientFill(juce::ColourGradient(col.withAlpha(0.28f), 0.0f, graphRect.getY(),
+                                                       col.withAlpha(0.02f), 0.0f, zeroY, false));
+                g.fillPath(bp);
+            }
+            else
+            {
+                g.setColour(col.withAlpha(0.26f));
+                g.strokePath(bp, juce::PathStrokeType(1.1f));
+            }
         }
 
-        // Overall Combined Gold Curve
-        juce::Path totalCurve;
-        for (int i = 0; i <= steps; ++i)
+        // 2. Pro-Q 4 Hover Preview Ghost Dot + Subtle Preview Curve along the line
+        if (hoverPreviewAlpha > 0.02f)
         {
-            const float norm = static_cast<float>(i) / steps;
-            const double freq = 20.0 * std::pow(1000.0, norm);
+            const float hf = xToFreq(hoverPos.x);
+            const float hCurveY = dbToY(evaluateTotalDbAtFreq(hf));
+            g.setColour(juce::Colour(0xfffacc15).withAlpha(0.25f * hoverPreviewAlpha));
+            g.fillEllipse(hoverPos.x - 11.0f, hCurveY - 11.0f, 22.0f, 22.0f);
+            g.setColour(juce::Colour(0xfffacc15).withAlpha(0.90f * hoverPreviewAlpha));
+            g.fillEllipse(hoverPos.x - 4.0f, hCurveY - 4.0f, 8.0f, 8.0f);
+        }
+
+        // 3. Combined Gold EQ Master Curve (Evaluated via fast LUT — zero trig!)
+        juce::Path totalCurve;
+        for (int i = 0; i <= CurvePts; ++i)
+        {
             double sumDb = 0.0;
-            for (int b = 0; b < NumBands; ++b) sumDb += uiBands[b].getMagDb(freq, sr);
-            const float x = graphRect.getX() + norm * graphRect.getWidth();
+            for (int b = 0; b < NumBands; ++b)
+                if (uiBands[b].active)
+                    sumDb += uiBands[b].getMagDbFast(curveCosW[i], curveCos2W[i]);
+            const float x = graphRect.getX() + (static_cast<float>(i) / CurvePts) * graphRect.getWidth();
             const float y = dbToY(static_cast<float>(juce::jlimit(-36.0, 36.0, sumDb)));
             if (i == 0) totalCurve.startNewSubPath(x, y); else totalCurve.lineTo(x, y);
         }
         g.setColour(juce::Colour(0xfff59e0b).withAlpha(0.32f));
-        g.strokePath(totalCurve, juce::PathStrokeType(5.0f));
+        g.strokePath(totalCurve, juce::PathStrokeType(5.4f));
         g.setColour(juce::Colour(0xfffacc15));
         g.strokePath(totalCurve, juce::PathStrokeType(2.2f));
 
-        // Band Nodes (Pro-Q 4 Glowing Colored Dots with White Halo)
+        // 4. Freehand EQ Sketch Stroke
+        if (sketchMode && sketchPoints.size() > 1)
+        {
+            juce::Path sk;
+            sk.startNewSubPath(sketchPoints[0]);
+            for (size_t i = 1; i < sketchPoints.size(); ++i) sk.lineTo(sketchPoints[i]);
+            g.setColour(juce::Colour(0xffc084fc));
+            g.strokePath(sk, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        // 5. Animated Band Nodes + Pro-Q 4 Hover/Drag Tooltip Pill
         for (int i = 0; i < NumBands; ++i)
         {
             const juce::String idx(i);
             if (apvts.getRawParameterValue("eq_en" + idx)->load() < 0.5f) continue;
-            const float x = freqToX(apvts.getRawParameterValue("eq_f" + idx)->load());
-            const float y = dbToY(apvts.getRawParameterValue("eq_g" + idx)->load());
+            const float fVal = apvts.getRawParameterValue("eq_f" + idx)->load();
+            const float gVal = apvts.getRawParameterValue("eq_g" + idx)->load();
+            const float x = freqToX(fVal), y = dbToY(gVal);
             const auto col = getBandColour(i);
-            const bool sel = (i == selectedBand);
-            const float r = sel ? 8.0f : 6.0f;
+            const float r = animNodeRadius[i];
+            const float glow = animNodeGlow[i];
 
-            if (sel)
+            if (glow > 0.02f)
             {
-                g.setColour(col.withAlpha(0.26f));
-                g.fillEllipse(x - 15.0f, y - 15.0f, 30.0f, 30.0f);
-                g.setColour(juce::Colours::white);
+                const float pulse = 1.0f + 0.12f * std::sin(animPhase * 2.5f);
+                g.setColour(col.withAlpha(0.26f * glow));
+                g.fillEllipse(x - 15.0f * pulse, y - 15.0f * pulse, 30.0f * pulse, 30.0f * pulse);
+                g.setColour(juce::Colours::white.withAlpha(0.95f * glow));
                 g.fillEllipse(x - r - 2.0f, y - r - 2.0f, (r + 2.0f) * 2.0f, (r + 2.0f) * 2.0f);
             }
             g.setColour(col);
             g.fillEllipse(x - r, y - r, r * 2.0f, r * 2.0f);
+
+            // Floating Pro-Q 4 Tooltip Pill on Hover or Drag
+            if (i == draggingBand || i == hoveredBand)
+            {
+                const juce::String fStr = (fVal >= 1000.0f) ? (juce::String(fVal * 0.001f, 2) + " kHz")
+                                                            : (juce::String(static_cast<int>(fVal)) + " Hz");
+                const juce::String tip = fStr + "  |  " + (gVal >= 0.0f ? "+" : "") + juce::String(gVal, 1) + " dB  |  " + freqToNoteName(fVal);
+                const float tipW = 148.0f, tipH = 22.0f;
+                const float tx = juce::jlimit(graphRect.getX() + 6.0f, graphRect.getRight() - tipW - 6.0f, x - tipW * 0.5f);
+                const float ty = (y > graphRect.getY() + 36.0f) ? (y - 34.0f) : (y + 16.0f);
+                auto tipBox = juce::Rectangle<float>(tx, ty, tipW, tipH);
+                g.setColour(juce::Colour(0xec14131c)); g.fillRoundedRectangle(tipBox, 6.0f);
+                g.setColour(col.withAlpha(0.75f)); g.drawRoundedRectangle(tipBox, 6.0f, 1.0f);
+                g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10.0f, juce::Font::bold));
+                g.drawText(tip, tipBox.toNearestInt(), juce::Justification::centred);
+            }
         }
     }
 
@@ -1016,10 +1289,7 @@ private:
         abBtn.setButtonText(onSlotA ? "A/b" : "a/B");
     }
 
-    void copyAB()
-    {
-        if (onSlotA) captureSnapshot(slotB); else captureSnapshot(slotA);
-    }
+    void copyAB() { if (onSlotA) captureSnapshot(slotB); else captureSnapshot(slotA); }
 
     void loadEqPreset(int idx)
     {
@@ -1042,13 +1312,23 @@ private:
     std::function<void()> exitToHome;
 
     FloatingBandHUD hud;
-    juce::TextButton abBtn, copyBtn, prevPresetBtn, nextPresetBtn, rangeBtn, homeBtn, pianoBtn, analyzerBtn, eqBypassBtn;
+    juce::TextButton abBtn, copyBtn, prevPresetBtn, nextPresetBtn, rangeBtn, homeBtn, sketchBtn, pianoBtn, analyzerBtn, eqBypassBtn;
     juce::Rectangle<float> graphRect;
 
+    // Precomputed LUTs
+    double cachedSr = 44100.0;
+    std::array<double, CurvePts + 1> curveFreqLUT {}, curveCosW {}, curveCos2W {};
+    std::array<float, SpecPts> specBinFloat {};
+
     std::array<TrapEqBandDSP, NumBands> uiBands;
-    std::array<float, TrapFFT1024::N / 2> smoothedPre, smoothedPost;
+    std::array<float, TrapFFT1024::N / 2> latestPreDb {}, latestPostDb {}, smoothedPre {}, smoothedPost {}, peakHoldPost {};
+    std::array<float, NumBands> animNodeRadius {}, animNodeGlow {};
+
     EqSnapshot slotA {}, slotB {};
-    bool onSlotA = true, showPiano = false;
-    int selectedBand = 0, draggingBand = -1, rangeIdx = 1, presetIdx = 0, analyzerMode = 0;
-    float displayRangeDb = 12.0f, meterL = 0.0f, meterR = 0.0f, peakHoldDb = -60.0f;
+    bool onSlotA = true, showPiano = false, sketchMode = false, hoverInsideGraph = false;
+    int selectedBand = 0, hoveredBand = -1, draggingBand = -1, rangeIdx = 1, presetIdx = 0, analyzerMode = 0, fftTickDiv = 0;
+    float displayRangeDb = 12.0f, targetRangeDb = 12.0f, hudAnimX = 0.0f;
+    float animPhase = 0.0f, hoverPreviewAlpha = 0.0f, meterL = 0.0f, meterR = 0.0f, peakHoldDb = -60.0f;
+    juce::Point<float> hoverPos;
+    std::vector<juce::Point<float>> sketchPoints;
 };
