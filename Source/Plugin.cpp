@@ -12,13 +12,14 @@
 #include <vector>
 
 #include "TrapQ4.h"
+#include "VideoReelPlayer.h"
 #include "InstaMixReels.h"
 #include "ReplicaApps.h"
 #include "ChromeDino.h"
 #include "ExtraReplicas.h"
 
 // ==============================================================================
-// Audio Processor (PhoneVerb OS 11.0 — Full Replica + Clout + TagPad Edition)
+// Audio Processor (PhoneVerb OS 11.5 — Video Reels + Full Replica Edition)
 // ==============================================================================
 class PhoneVerbAudioProcessor : public juce::AudioProcessor
 {
@@ -69,6 +70,7 @@ public:
         reverb.setSampleRate(sampleRate); reverb.reset();
         phoneSfx.reset();
         oneShotEngine.prepare(sampleRate);
+        videoReelPlayer.prepareAudio(sampleRate);
         ottDsp.prepare(sampleRate);
         rc20Dsp.prepare(sampleRate);
         grossDsp.prepare(sampleRate);
@@ -253,8 +255,9 @@ public:
         for (int i = 0; i < numSamples; ++i)
         {
             const float sfxSample = phoneSfx.nextSample(currentSampleRate);
-            float shotL = 0.0f, shotR = 0.0f;
+            float shotL = 0.0f, shotR = 0.0f, vidL = 0.0f, vidR = 0.0f;
             oneShotEngine.renderNextSample(shotL, shotR, tagGain);
+            videoReelPlayer.renderNextSample(vidL, vidR, 0.85f);
 
             shaperPhase += shaperInc;
             if (shaperPhase >= 1.0) shaperPhase -= 1.0;
@@ -263,9 +266,10 @@ public:
             const bool updateCrush = (++crushCounter >= downsample);
             if (updateCrush) crushCounter = 0;
 
+            // Unmuted Video Reels, One-Shots & TagPad audio all route through TrapPhone's FX chain!
             float s[2] = {
-                buffer.getSample(0, i) + sfxSample + shotL,
-                (numCh > 1 ? buffer.getSample(1, i) : buffer.getSample(0, i)) + sfxSample + shotR
+                buffer.getSample(0, i) + sfxSample + shotL + vidL,
+                (numCh > 1 ? buffer.getSample(1, i) : buffer.getSample(0, i)) + sfxSample + shotR + vidR
             };
 
             if (htBufLen > 0)
@@ -575,6 +579,7 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     PhoneSfxSynth phoneSfx;
     OneShotAudioEngine oneShotEngine;
+    VideoReelPlayer videoReelPlayer;
     InstaMixProfileState instaProfile;
     OTTDSP ottDsp;
     RC20DSP rc20Dsp;
@@ -702,7 +707,7 @@ private:
 };
 
 // ==============================================================================
-// Main PhoneVerb OS 11.0 Editor (21 Apps, 60Hz Animations, Swiping 2-Page Home)
+// Main PhoneVerb OS 11.5 Editor (21 Apps, Real MP4 Reels, 60Hz Animations)
 // ==============================================================================
 class PhoneVerbAudioProcessorEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -738,7 +743,7 @@ public:
           appRc20("Retro-20", ExtraAppIconButton::RC20, juce::Colour(0xfffacc15), juce::Colour(0xffdc2626)),
           appGross("GrossPork", ExtraAppIconButton::GrossBeat, juce::Colour(0xfff97316), juce::Colour(0xff1e293b)),
           appTagPad("TagPad", ExtraAppIconButton::TagPad, juce::Colour(0xfff43f5e), juce::Colour(0xff6d28d9)),
-          instaReels(p.apvts, p.instaProfile,
+          instaReels(p.apvts, p.instaProfile, p.videoReelPlayer,
                      [this] { return std::max(proc.peakL.load(), proc.peakR.load()); },
                      [this](float* dst, int n) { proc.copyLatestScopeMono(dst, n); },
                      [this](const juce::File& f) { return proc.oneShotEngine.auditionFile(f); },
@@ -931,7 +936,11 @@ public:
         startTimerHz(60);
     }
 
-    ~PhoneVerbAudioProcessorEditor() override { setLookAndFeel(nullptr); }
+    ~PhoneVerbAudioProcessorEditor() override
+    {
+        instaReels.setAppActive(false);
+        setLookAndFeel(nullptr);
+    }
 
     bool isLandscape() const { return !isLocked && screen == AppEQ; }
 
@@ -1455,7 +1464,10 @@ private:
             appFlappy.setVisible(false); appSnake.setVisible(false);
         }
 
-        instaReels.setVisible(isInsta); trapQ4.setVisible(isEQ); googolApp.setVisible(isGoo);
+        instaReels.setVisible(isInsta);
+        instaReels.setAppActive(isInsta);
+
+        trapQ4.setVisible(isEQ); googolApp.setVisible(isGoo);
         rvoxApp.setVisible(isRVox); ozoneApp.setVisible(isOz); halfApp.setVisible(isHt); superApp.setVisible(isSm);
         ottApp.setVisible(isOtt); rc20App.setVisible(isRc); grossApp.setVisible(isGb); tagPadApp.setVisible(isTag);
 
