@@ -17,9 +17,10 @@
 #include "ReplicaApps.h"
 #include "ChromeDino.h"
 #include "ExtraReplicas.h"
+#include "SubwaySurfersApp.h"
 
 // ==============================================================================
-// Audio Processor (PhoneVerb OS 11.5 — Video Reels + Full Replica Edition)
+// Audio Processor (PhoneVerb OS 12.0 — Video Reels + SubwaySurf + Full Suite)
 // ==============================================================================
 class PhoneVerbAudioProcessor : public juce::AudioProcessor
 {
@@ -266,7 +267,6 @@ public:
             const bool updateCrush = (++crushCounter >= downsample);
             if (updateCrush) crushCounter = 0;
 
-            // Unmuted Video Reels, One-Shots & TagPad audio all route through TrapPhone's FX chain!
             float s[2] = {
                 buffer.getSample(0, i) + sfxSample + shotL + vidL,
                 (numCh > 1 ? buffer.getSample(1, i) : buffer.getSample(0, i)) + sfxSample + shotR + vidR
@@ -707,7 +707,7 @@ private:
 };
 
 // ==============================================================================
-// Main PhoneVerb OS 11.5 Editor (21 Apps, Real MP4 Reels, 60Hz Animations)
+// Main PhoneVerb OS 12.0 Editor (22 Apps, Real MP4 Reels & SubwaySurf)
 // ==============================================================================
 class PhoneVerbAudioProcessorEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
@@ -716,7 +716,7 @@ public:
     {
         Home, CallIncoming, CallAnswered, CallDeclined, CallKeypad,
         AppInsta, AppEQ, AppGoogol, AppRVox, AppOzone, AppHalf, AppSuper,
-        AppOTT, AppRC20, AppGross, AppTagPad,
+        AppOTT, AppRC20, AppGross, AppTagPad, AppSubway,
         AppSat, AppBit, AppDel, AppShp, AppCandy, AppPresets, AppSettings,
         AppFlappy, AppSnake
     };
@@ -756,6 +756,7 @@ public:
           googolApp([this] { proc.phoneSfx.trigger(PhoneSfxSynth::FlappyFlap); },
                     [this] { proc.phoneSfx.trigger(PhoneSfxSynth::FlappyScore); },
                     [this] { proc.phoneSfx.trigger(PhoneSfxSynth::FlappyCrash); }),
+          subwayApp(p.videoReelPlayer, [this] { return std::max(proc.peakL.load(), proc.peakR.load()); }),
           rvoxApp(p.apvts,
                   [this] { return proc.rvoxGRDb.load(); },
                   [this] { return std::make_pair(proc.peakL.load(), proc.peakR.load()); }),
@@ -798,13 +799,13 @@ public:
         bindApp(appOtt, AppOTT); bindApp(appRc20, AppRC20); bindApp(appGross, AppGross); bindApp(appTagPad, AppTagPad);
         bindApp(appShp, AppShp); bindApp(appSat, AppSat); bindApp(appBit, AppBit); bindApp(appDel, AppDel);
         bindApp(appCandy, AppCandy); bindApp(appPresets, AppPresets); bindApp(appSettings, AppSettings);
-        bindApp(appFlappy, AppFlappy); bindApp(appSnake, AppSnake);
+        bindApp(appFlappy, AppFlappy); bindApp(appSnake, AppSnake); bindApp(appSubway, AppSubway);
 
         homeBarBtn.setButtonText(""); homeBarBtn.setColour(juce::TextButton::buttonColourId, juce::Colours::white.withAlpha(0.85f));
         homeBarBtn.onClick = [this] { proc.phoneSfx.ringtoneOn.store(false); setScreen(Home); };
         addChildComponent(homeBarBtn);
 
-        addChildComponent(instaReels); addChildComponent(trapQ4); addChildComponent(googolApp);
+        addChildComponent(instaReels); addChildComponent(trapQ4); addChildComponent(googolApp); addChildComponent(subwayApp);
         addChildComponent(rvoxApp); addChildComponent(ozoneApp); addChildComponent(halfApp); addChildComponent(superApp);
         addChildComponent(ottApp); addChildComponent(rc20App); addChildComponent(grossApp); addChildComponent(tagPadApp);
         addChildComponent(candyCam); addChildComponent(flappyGame); addChildComponent(snakeGame);
@@ -939,6 +940,7 @@ public:
     ~PhoneVerbAudioProcessorEditor() override
     {
         instaReels.setAppActive(false);
+        subwayApp.setAppActive(false);
         setLookAndFeel(nullptr);
     }
 
@@ -1121,7 +1123,7 @@ public:
             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(19.0f, juce::Font::bold));
             g.drawText("SOUNDBOARD & ARCADE", static_cast<int>(arcBox.getX() + 14), static_cast<int>(arcBox.getY() + 18), 280, 24, juce::Justification::left);
             g.setColour(juce::Colours::white.withAlpha(0.82f)); g.setFont(juce::FontOptions(11.5f));
-            g.drawText("TagPad, Presets, Settings & Mini-Games", static_cast<int>(arcBox.getX() + 14), static_cast<int>(arcBox.getY() + 48), 310, 18, juce::Justification::left);
+            g.drawText("TagPad, SubwaySurf, Presets & Mini-Games", static_cast<int>(arcBox.getX() + 14), static_cast<int>(arcBox.getY() + 48), 310, 18, juce::Justification::left);
 
             g.restoreState();
 
@@ -1197,7 +1199,7 @@ public:
 
         const auto appBounds = juce::Rectangle<int>(26, 56, getWidth() - 52, getHeight() - 104);
         const auto replicaBounds = appBounds.withTrimmedTop(24).withTrimmedBottom(20);
-        instaReels.setBounds(appBounds); googolApp.setBounds(appBounds);
+        instaReels.setBounds(appBounds); googolApp.setBounds(appBounds); subwayApp.setBounds(appBounds);
         rvoxApp.setBounds(replicaBounds); ozoneApp.setBounds(replicaBounds);
         halfApp.setBounds(replicaBounds); superApp.setBounds(replicaBounds);
         ottApp.setBounds(replicaBounds); rc20App.setBounds(replicaBounds);
@@ -1263,10 +1265,11 @@ private:
         placePaged(appSat,   sx + p0,          394); placePaged(appBit,   sx + dx + p0,     394);
         placePaged(appDel,   sx + dx * 2 + p0, 394); placePaged(appCandy, sx + dx * 3 + p0, 394);
 
-        // Page 1: Soundboard, Utilities & Arcade
-        placePaged(appTagPad,   sx + p1,      178); placePaged(appPresets,  sx + dx + p1, 178);
+        // Page 1: Soundboard, Utilities & Arcade (including SubwaySurf)
+        placePaged(appTagPad,   sx + p1,          178); placePaged(appPresets,  sx + dx + p1,     178);
         placePaged(appSettings, sx + dx * 2 + p1, 178);
-        placePaged(appFlappy,   sx + p1,      286); placePaged(appSnake,    sx + dx + p1, 286);
+        placePaged(appSubway,   sx + p1,          286); placePaged(appFlappy,   sx + dx + p1,     286);
+        placePaged(appSnake,    sx + dx * 2 + p1, 286);
 
         // Pinned 4-App Bottom Dock
         const int dockY = getHeight() - 138;
@@ -1306,13 +1309,13 @@ private:
         switch (screen)
         {
             case AppInsta:  return &instaReels; case AppEQ:     return &trapQ4;
-            case AppGoogol: return &googolApp;  case AppRVox:   return &rvoxApp;
-            case AppOzone:  return &ozoneApp;   case AppHalf:   return &halfApp;
-            case AppSuper:  return &superApp;   case AppOTT:    return &ottApp;
-            case AppRC20:   return &rc20App;    case AppGross:  return &grossApp;
-            case AppTagPad: return &tagPadApp;  case AppCandy:  return &candyCam;
-            case AppFlappy: return &flappyGame; case AppSnake:  return &snakeGame;
-            default:        return nullptr;
+            case AppGoogol: return &googolApp;  case AppSubway: return &subwayApp;
+            case AppRVox:   return &rvoxApp;    case AppOzone:  return &ozoneApp;
+            case AppHalf:   return &halfApp;    case AppSuper:  return &superApp;
+            case AppOTT:    return &ottApp;     case AppRC20:   return &rc20App;
+            case AppGross:  return &grossApp;   case AppTagPad: return &tagPadApp;
+            case AppCandy:  return &candyCam;   case AppFlappy: return &flappyGame;
+            case AppSnake:  return &snakeGame;  default:        return nullptr;
         }
     }
 
@@ -1407,6 +1410,7 @@ private:
         if (is30HzTick)
         {
             if      (screen == AppInsta)  instaReels.tick();
+            else if (screen == AppSubway) subwayApp.tick();
             else if (screen == AppGoogol) googolApp.tick();
             else if (screen == AppRVox)   rvoxApp.tick();
             else if (screen == AppOzone)  ozoneApp.tick();
@@ -1446,6 +1450,7 @@ private:
         const bool isHome  = show(screen == Home), isInc = show(screen == CallIncoming), isAns = show(screen == CallAnswered);
         const bool isDec   = show(screen == CallDeclined), isKey = show(screen == CallKeypad);
         const bool isInsta = show(screen == AppInsta), isEQ = show(screen == AppEQ), isGoo = show(screen == AppGoogol);
+        const bool isSub   = show(screen == AppSubway);
         const bool isRVox  = show(screen == AppRVox), isOz = show(screen == AppOzone), isHt = show(screen == AppHalf), isSm = show(screen == AppSuper);
         const bool isOtt   = show(screen == AppOTT), isRc = show(screen == AppRC20), isGb = show(screen == AppGross), isTag = show(screen == AppTagPad);
         const bool isSat   = show(screen == AppSat), isBit = show(screen == AppBit), isDel = show(screen == AppDel), isShp = show(screen == AppShp);
@@ -1461,11 +1466,14 @@ private:
             appOtt.setVisible(false); appRc20.setVisible(false); appGross.setVisible(false); appTagPad.setVisible(false);
             appShp.setVisible(false); appSat.setVisible(false); appBit.setVisible(false); appDel.setVisible(false);
             appCandy.setVisible(false); appPresets.setVisible(false); appSettings.setVisible(false);
-            appFlappy.setVisible(false); appSnake.setVisible(false);
+            appSubway.setVisible(false); appFlappy.setVisible(false); appSnake.setVisible(false);
         }
 
+        // Only one video app owns videoReelPlayer at a time
         instaReels.setVisible(isInsta);
         instaReels.setAppActive(isInsta);
+        subwayApp.setVisible(isSub);
+        subwayApp.setAppActive(isSub);
 
         trapQ4.setVisible(isEQ); googolApp.setVisible(isGoo);
         rvoxApp.setVisible(isRVox); ozoneApp.setVisible(isOz); halfApp.setVisible(isHt); superApp.setVisible(isSm);
@@ -1537,11 +1545,13 @@ private:
     juce::TextButton sidePowerBtn, homeBarBtn;
     AppIconButton appPhone, appInsta, appEq, appShp, appRVox, appOzone, appHalf, appSuper, appSat, appBit, appDel, appCandy, appPresets, appSettings, appFlappy, appSnake;
     GoogolIconButton appGoogol;
+    SubwayIconButton appSubway;
     ExtraAppIconButton appOtt, appRc20, appGross, appTagPad;
 
     InstaMixReelsComponent instaReels;
     TrapQ4Component trapQ4;
     GoogolDinoApp googolApp;
+    SubwaySurfersApp subwayApp;
     RVoxReplicaApp rvoxApp;
     OzoneReplicaApp ozoneApp;
     HalfTimeReplicaApp halfApp;
