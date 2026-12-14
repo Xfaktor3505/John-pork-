@@ -14,15 +14,16 @@
 #include "TrapQ4.h"
 #include "InstaMixReels.h"
 #include "ReplicaApps.h"
+#include "ChromeDino.h"
 
 // ==============================================================================
-// Audio Processor (PhoneVerb OS 9.0 — Full Replica Edition)
+// Audio Processor (PhoneVerb OS 10.0 — Full Replica + Animated iOS Edition)
 // ==============================================================================
 class PhoneVerbAudioProcessor : public juce::AudioProcessor
 {
 public:
     static constexpr int ShaperPoints = 64;
-    static constexpr int NumEqBands = TrapQ4Component::NumBands;
+    static constexpr int NumEqBands   = TrapQ4Component::NumBands;
 
     PhoneVerbAudioProcessor()
         : AudioProcessor(BusesProperties()
@@ -145,9 +146,9 @@ public:
             }
         }
 
-        // 2. InstaMix Soundgoodizer (0..100 scrolls + A/B/C/D modes)
+        // 2. InstaMix Soundgoodizer (0..100 + A/B/C/D)
         const float instaAmt = juce::jlimit(0.0f, 1.0f, apvts.getRawParameterValue("insta_scroll")->load() / 100.0f);
-        const int instaMode = static_cast<int>(apvts.getRawParameterValue("insta_mode")->load());
+        const int instaMode  = static_cast<int>(apvts.getRawParameterValue("insta_mode")->load());
         if (instaAmt > 0.001f)
         {
             static constexpr double lowF[4]  = { 115.0, 90.0, 145.0, 82.0 };
@@ -185,7 +186,7 @@ public:
         const int htLoopSamples = juce::jlimit(512, std::max(513, htBufLen - 64),
                                                static_cast<int>((60.0 / bpm) * htBeats[juce::jlimit(0, 2, htLoopIdx)] * currentSampleRate));
 
-        // 6. SuperPork (Valhalla Supermassive — Gemini / Hydra / Andromeda)
+        // 6. SuperPork (Valhalla Supermassive)
         const bool smOn = apvts.getRawParameterValue("sm_on")->load() > 0.5f;
         const int smMode = static_cast<int>(apvts.getRawParameterValue("sm_mode")->load());
         const float smMix = apvts.getRawParameterValue("sm_mix")->load();
@@ -239,7 +240,6 @@ public:
             float s[2] = { buffer.getSample(0, i) + sfxSample,
                            (numCh > 1 ? buffer.getSample(1, i) : buffer.getSample(0, i)) + sfxSample };
 
-            // HalfBaked (HalfTime)
             if (htBufLen > 0)
             {
                 htBuf[0][htWriteIdx] = s[0]; htBuf[1][htWriteIdx] = s[1];
@@ -262,22 +262,16 @@ public:
                 if (++htLoopCounter >= htLoopSamples) { htLoopCounter = 0; htReadPos = static_cast<double>((htWriteIdx - htLoopSamples + htBufLen) % htBufLen); }
             }
 
-            // Capture Pre-EQ FFT sample
             preEqRing[eqW] = 0.5f * (s[0] + s[1]);
-
-            // Trap·Q⁴ 8-Band Stereo/M/S/L/R EQ
             if (eqOn)
             {
                 for (int b = 0; b < NumEqBands; ++b)
                     eqBands[b].processStereo(s[0], s[1]);
                 s[0] *= eqOutGain; s[1] *= eqOutGain;
             }
-
-            // Capture Post-EQ FFT sample
             postEqRing[eqW] = 0.5f * (s[0] + s[1]);
             eqW = (eqW + 1) & (TrapFFT1024::N - 1);
 
-            // R-Pork (Waves R-Vox)
             if (rvoxOn)
             {
                 const float peak = std::max(std::abs(s[0]), std::abs(s[1]));
@@ -294,7 +288,6 @@ public:
                 s[0] = std::tanh(s[0] * total); s[1] = std::tanh(s[1] * total);
             }
 
-            // PotatoFi, DeepFry, PhoneFX, BeatBender
             for (int ch = 0; ch < 2; ++ch)
             {
                 if (bitOn)
@@ -314,7 +307,6 @@ public:
                 s[ch] *= shpGain;
             }
 
-            // EchoGram Delay
             if (delOn && delBufLen > 0)
             {
                 const int rIdx = (delayWriteIdx - delSamples + delBufLen) % delBufLen;
@@ -326,7 +318,6 @@ public:
                 delayWriteIdx = (delayWriteIdx + 1) % delBufLen;
             }
 
-            // SuperPork (Valhalla Supermassive)
             if (smOn && smBufLen > 0)
             {
                 smLfoPhase += 2.0 * juce::MathConstants<double>::pi * smLfoRate / currentSampleRate;
@@ -350,7 +341,6 @@ public:
                 s[1] = s[1] * (1.0f - smMix) + sumR * smMix;
             }
 
-            // InstaMix Soundgoodizer
             if (instaAmt > 0.001f)
             {
                 for (int ch = 0; ch < 2; ++ch)
@@ -363,7 +353,6 @@ public:
                 s[0] = mid + side; s[1] = mid - side;
             }
 
-            // iMaster (Ozone)
             if (ozOn)
             {
                 for (int ch = 0; ch < 2; ++ch)
@@ -384,13 +373,12 @@ public:
         eqFftWriteIdx.store(eqW, std::memory_order_release);
         rvoxGRDb.store(maxRvoxGR);
 
-        // PorkCall Reverb
         juce::Reverb::Parameters rp;
         rp.wetLevel = apvts.getRawParameterValue("rev_wet")->load();
         rp.dryLevel = apvts.getRawParameterValue("rev_dry")->load();
         rp.roomSize = apvts.getRawParameterValue("rev_size")->load();
-        rp.damping = apvts.getRawParameterValue("rev_damp")->load();
-        rp.width = apvts.getRawParameterValue("rev_width")->load();
+        rp.damping  = apvts.getRawParameterValue("rev_damp")->load();
+        rp.width    = apvts.getRawParameterValue("rev_width")->load();
         rp.freezeMode = 0.0f;
         reverb.setParameters(rp);
         if (numCh == 2) reverb.processStereo(buffer.getWritePointer(0), buffer.getWritePointer(1), numSamples);
@@ -423,6 +411,17 @@ public:
         {
             const int p = (idx + i) & (TrapFFT1024::N - 1);
             destL[i] = scopeL[p]; destR[i] = scopeR[p];
+        }
+    }
+
+    void copyLatestScopeMono(float* dest, int numPts) const
+    {
+        const int idx = scopeWriteIdx.load(std::memory_order_acquire);
+        const int stride = std::max(1, TrapFFT1024::N / std::max(1, numPts));
+        for (int i = 0; i < numPts; ++i)
+        {
+            const int p = (idx + i * stride) & (TrapFFT1024::N - 1);
+            dest[i] = 0.5f * (scopeL[p] + scopeR[p]);
         }
     }
 
@@ -572,7 +571,6 @@ private:
         p.push_back(std::make_unique<juce::AudioParameterChoice>("shp_rate", "Rate", juce::StringArray{ "1 Bar", "1/2 Note", "1/4 Note", "1/8 Note" }, 2));
         p.push_back(std::make_unique<juce::AudioParameterFloat>("shp_mix", "Shaper Mix", 0.0f, 1.0f, 1.0f));
 
-        // Trap·Q⁴ 8-Band Pro-Q 4 Parameters
         p.push_back(std::make_unique<juce::AudioParameterBool>("eq_on", "EQ On", true));
         p.push_back(std::make_unique<juce::AudioParameterFloat>("eq_out", "EQ Output", -24.0f, 24.0f, 0.0f));
         static constexpr float defFreqs[8] = { 160.0f, 60.0f, 350.0f, 800.0f, 1800.0f, 3800.0f, 7500.0f, 12000.0f };
@@ -611,12 +609,18 @@ private:
 };
 
 // ==============================================================================
-// Main PhoneVerb OS 9.0 Editor (Auto-Rotates to Landscape for Trap·Q⁴)
+// Main PhoneVerb OS 10.0 Editor (60Hz Animations, Swiping Home, Game Splashes)
 // ==============================================================================
 class PhoneVerbAudioProcessorEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
-    enum Screen { Home, CallIncoming, CallAnswered, CallDeclined, CallKeypad, AppInsta, AppEQ, AppRVox, AppOzone, AppHalf, AppSuper, AppSat, AppBit, AppDel, AppShp, AppCandy, AppPresets, AppSettings, AppFlappy, AppSnake };
+    enum Screen
+    {
+        Home, CallIncoming, CallAnswered, CallDeclined, CallKeypad,
+        AppInsta, AppEQ, AppGoogol, AppRVox, AppOzone, AppHalf, AppSuper,
+        AppSat, AppBit, AppDel, AppShp, AppCandy, AppPresets, AppSettings,
+        AppFlappy, AppSnake
+    };
 
     explicit PhoneVerbAudioProcessorEditor(PhoneVerbAudioProcessor& p)
         : AudioProcessorEditor(&p), proc(p),
@@ -636,12 +640,17 @@ public:
           appSettings("iSettings", AppIconButton::Settings, juce::Colour(0xff94a3b8), juce::Colour(0xff334155)),
           appFlappy("FlappyPork", AppIconButton::Flappy, juce::Colour(0xfffacc15), juce::Colour(0xffa16207)),
           appSnake("PorkSnake", AppIconButton::Snake, juce::Colour(0xff4ade80), juce::Colour(0xff047857)),
-          instaReels(p.apvts, [this] { return std::max(proc.peakL.load(), proc.peakR.load()); }),
+          instaReels(p.apvts,
+                     [this] { return std::max(proc.peakL.load(), proc.peakR.load()); },
+                     [this](float* dst, int n) { proc.copyLatestScopeMono(dst, n); }),
           trapQ4(p.apvts,
                  [this](float* pre, float* post) { proc.copyPrePostEqFFT(pre, post); },
                  [this] { return std::make_pair(proc.peakL.load(), proc.peakR.load()); },
                  [this] { return proc.getSampleRateSafe(); },
                  [this] { setScreen(Home); }),
+          googolApp([this] { proc.phoneSfx.trigger(PhoneSfxSynth::FlappyFlap); },
+                    [this] { proc.phoneSfx.trigger(PhoneSfxSynth::FlappyScore); },
+                    [this] { proc.phoneSfx.trigger(PhoneSfxSynth::FlappyCrash); }),
           rvoxApp(p.apvts,
                   [this] { return proc.rvoxGRDb.load(); },
                   [this] { return std::make_pair(proc.peakL.load(), proc.peakR.load()); }),
@@ -670,23 +679,30 @@ public:
         {
             isLocked = !isLocked;
             if (auto* bp = proc.apvts.getParameter("bypass")) bp->setValueNotifyingHost(isLocked ? 1.0f : 0.0f);
-            updateOrientationAndVisibility();
+            appTransition = 0.0f;
+            updateTargetSize();
+            updateVisibility();
         };
         addAndMakeVisible(sidePowerBtn);
 
-        auto bindApp = [this](AppIconButton& btn, Screen target) { btn.onClick = [this, target] { setScreen(target); }; addChildComponent(btn); };
-        bindApp(appPhone, CallIncoming); bindApp(appInsta, AppInsta); bindApp(appEq, AppEQ); bindApp(appShp, AppShp);
+        auto bindApp = [this](juce::Button& btn, Screen target)
+        {
+            btn.onClick = [this, target] { setScreen(target); };
+            addChildComponent(btn);
+        };
+        bindApp(appPhone, CallIncoming); bindApp(appInsta, AppInsta); bindApp(appEq, AppEQ); bindApp(appGoogol, AppGoogol);
         bindApp(appRVox, AppRVox); bindApp(appOzone, AppOzone); bindApp(appHalf, AppHalf); bindApp(appSuper, AppSuper);
-        bindApp(appSat, AppSat); bindApp(appBit, AppBit); bindApp(appDel, AppDel); bindApp(appCandy, AppCandy);
-        bindApp(appPresets, AppPresets); bindApp(appSettings, AppSettings); bindApp(appFlappy, AppFlappy); bindApp(appSnake, AppSnake);
+        bindApp(appShp, AppShp); bindApp(appSat, AppSat); bindApp(appBit, AppBit); bindApp(appDel, AppDel);
+        bindApp(appCandy, AppCandy); bindApp(appPresets, AppPresets); bindApp(appSettings, AppSettings);
+        bindApp(appFlappy, AppFlappy); bindApp(appSnake, AppSnake);
 
         homeBarBtn.setButtonText(""); homeBarBtn.setColour(juce::TextButton::buttonColourId, juce::Colours::white.withAlpha(0.85f));
         homeBarBtn.onClick = [this] { proc.phoneSfx.ringtoneOn.store(false); setScreen(Home); };
         addChildComponent(homeBarBtn);
 
-        // Replica App Views
         addChildComponent(instaReels);
         addChildComponent(trapQ4);
+        addChildComponent(googolApp);
         addChildComponent(rvoxApp);
         addChildComponent(ozoneApp);
         addChildComponent(halfApp);
@@ -821,32 +837,77 @@ public:
         shpMixAtt = std::make_unique<SliderAtt>(proc.apvts, "shp_mix", shpMixSlider);
 
         setScreen(CallIncoming);
-        startTimerHz(30);
+        startTimerHz(60); // 60Hz silky animations & Pro-Q 4 smoothness
     }
 
     ~PhoneVerbAudioProcessorEditor() override { setLookAndFeel(nullptr); }
 
     bool isLandscape() const { return !isLocked && screen == AppEQ; }
 
+    void mouseDown(const juce::MouseEvent& e) override
+    {
+        if (screen == Home && !isLocked)
+        {
+            homeSwipeStartX = e.position.x;
+            homeSwipeStartScroll = homeScrollX;
+            homeSwipeActive = true;
+
+            // Tap Clout Widget on Page 0 -> Jump straight to InstaMix
+            if (homePage == 0 && juce::Rectangle<float>(30.0f, 70.0f, getWidth() - 60.0f, 92.0f).contains(e.position))
+            {
+                homeSwipeActive = false;
+                setScreen(AppInsta);
+                return;
+            }
+            // Tap Page Dots -> Toggle Home Page
+            if (juce::Rectangle<float>(getWidth() * 0.5f - 40.0f, 598.0f, 80.0f, 28.0f).contains(e.position))
+            {
+                homeSwipeActive = false;
+                homePage = 1 - homePage;
+                return;
+            }
+        }
+    }
+
+    void mouseDrag(const juce::MouseEvent& e) override
+    {
+        if (homeSwipeActive && screen == Home && !isLocked)
+        {
+            const float dx = e.position.x - homeSwipeStartX;
+            homeScrollX = juce::jlimit(-420.0f, 40.0f, homeSwipeStartScroll + dx);
+            layoutHomeIcons();
+            repaint();
+        }
+    }
+
+    void mouseUp(const juce::MouseEvent& e) override
+    {
+        if (homeSwipeActive && screen == Home && !isLocked)
+        {
+            homeSwipeActive = false;
+            const float dx = e.position.x - homeSwipeStartX;
+            if (dx < -45.0f) homePage = 1;
+            else if (dx > 45.0f) homePage = 0;
+        }
+    }
+
     void paint(juce::Graphics& g) override
     {
         g.fillAll(juce::Colour(0xff050507));
 
-        // Widescreen Landscape iPhone Shell for Trap·Q⁴
+        // Landscape Shell (Trap·Q⁴)
         if (isLandscape())
         {
             auto phone = juce::Rectangle<float>(10.0f, 12.0f, getWidth() - 20.0f, getHeight() - 24.0f);
             g.setColour(juce::Colour(0xff0b0a0f)); g.fillRoundedRectangle(phone, 36.0f);
             g.setColour(juce::Colour(0xff71717a)); g.drawRoundedRectangle(phone, 36.0f, 3.8f);
             g.setColour(juce::Colours::black); g.drawRoundedRectangle(phone.reduced(3.2f), 33.0f, 2.4f);
-
-            // Side-mounted Dynamic Island on left bezel
             g.setColour(juce::Colours::black);
             g.fillRoundedRectangle(phone.getX() + 8.0f, phone.getCentreY() - 48.0f, 18.0f, 96.0f, 9.0f);
             return;
         }
 
-        // Portrait iPhone Hardware Buttons
+        // Portrait Side Buttons
         g.setColour(juce::Colour(0xff71717a));
         g.fillRoundedRectangle(6.0f, 130.0f, 5.0f, 34.0f, 2.0f);
         g.fillRoundedRectangle(6.0f, 185.0f, 5.0f, 58.0f, 2.0f);
@@ -883,14 +944,15 @@ public:
                 g.drawText(body, static_cast<int>(card.getX() + 14), static_cast<int>(card.getY() + 50), static_cast<int>(card.getWidth() - 28), 16, juce::Justification::left);
             };
             drawNotif(225.0f, "PORKCALL", "3m ago", "Missed Call: " + proc.callerName, "Try dialing 808, 420, 911, or 777", juce::Colour(0xff22c55e));
-            drawNotif(312.0f, "FL STUDIO", "1m ago", "CPU Load at 99% (42 Underruns)", "Too many Soundgoodizers on Master Bus", juce::Colour(0xfff97316));
-            drawNotif(399.0f, "INSTAMIX", "now", "Your mix needs more doomscrolling", "Scroll to 100/100 for maximum loudness", juce::Colour(0xffdd2a7b));
+            drawNotif(312.0f, "INSTAMIX", "now", juce::String(instaReels.getFollowers()) + " Followers (" + instaReels.getFameTierName() + ")", "Go Live on your profile to get producer tips!", juce::Colour(0xffdd2a7b));
+            drawNotif(399.0f, "FL STUDIO", "1m ago", "CPU Load at 99% (42 Underruns)", "Too many Soundgoodizers on Master Bus", juce::Colour(0xfff97316));
 
             g.setColour(juce::Colours::white.withAlpha(0.45f)); g.setFont(juce::FontOptions(12.0f));
             g.drawText("Click Side Power Button -> to Wake", phone.withTrimmedTop(660.0f).removeFromTop(26.0f).toNearestInt(), juce::Justification::centred);
             return;
         }
 
+        // Wallpaper / App Background
         if (screen == Home)
         {
             if (proc.wallpaperIdx == 5 && customWallpaper.isValid())
@@ -922,10 +984,10 @@ public:
             }
         }
 
+        // Titanium Bezel + Dynamic Island + Status Bar
         g.setColour(juce::Colour(0xff71717a)); g.drawRoundedRectangle(phone, 44.0f, 3.8f);
         g.setColour(juce::Colours::black); g.drawRoundedRectangle(phone.reduced(3.2f), 41.0f, 2.5f);
 
-        // Dynamic Island + Status Bar
         const bool bypassed = proc.apvts.getRawParameterValue("bypass")->load() > 0.5f;
         const bool hasAudio = std::max(proc.peakL.load(), proc.peakR.load()) > 0.01f;
         auto island = juce::Rectangle<float>(phone.getCentreX() - 58.0f, phone.getY() + 14.0f, 116.0f, 24.0f);
@@ -958,12 +1020,57 @@ public:
         g.fillRect(bat.getRight() + 1.0f, bat.getCentreY() - 2.5f, 2.0f, 5.0f);
         g.setColour(juce::Colour(0xff22c55e)); g.fillRoundedRectangle(bat.reduced(2.0f), 1.5f);
 
+        // Home Screen Widgets, Swipe Dots & Frosted Dock
         if (screen == Home)
         {
-            g.setColour(juce::Colours::white.withAlpha(0.14f));
+            juce::Path sClip; sClip.addRoundedRectangle(phone.reduced(5.0f), 38.0f);
+            g.saveState(); g.reduceClipRegion(sClip);
+
+            // Page 0 Clout Widget (slides with homeScrollX)
+            auto cloutBox = juce::Rectangle<float>(34.0f + homeScrollX, 70.0f, getWidth() - 68.0f, 88.0f);
+            g.setColour(juce::Colours::black.withAlpha(0.36f)); g.fillRoundedRectangle(cloutBox, 20.0f);
+            g.setColour(juce::Colours::white.withAlpha(0.14f)); g.drawRoundedRectangle(cloutBox, 20.0f, 1.0f);
+            g.setColour(juce::Colour(0xfff472b6)); g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+            g.drawText("INSTAMIX CLOUT TRACKER", static_cast<int>(cloutBox.getX() + 14), static_cast<int>(cloutBox.getY() + 10), 200, 14, juce::Justification::left);
+            g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(22.0f, juce::Font::bold));
+            g.drawText(juce::String(instaReels.getFollowers()) + " Followers", static_cast<int>(cloutBox.getX() + 14), static_cast<int>(cloutBox.getY() + 26), 240, 26, juce::Justification::left);
+            g.setColour(juce::Colour(0xff38bdf8)); g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+            g.drawText("Tier: " + instaReels.getFameTierName() + "   |   Swipe -> for Arcade", static_cast<int>(cloutBox.getX() + 14), static_cast<int>(cloutBox.getY() + 58), 310, 16, juce::Justification::left);
+
+            // Page 1 Arcade Header Widget
+            auto arcBox = juce::Rectangle<float>(34.0f + homeScrollX + 380.0f, 70.0f, getWidth() - 68.0f, 88.0f);
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xaa7e22ce), arcBox.getTopLeft(), juce::Colour(0xaa0284c7), arcBox.getBottomRight(), false));
+            g.fillRoundedRectangle(arcBox, 20.0f);
+            g.setColour(juce::Colours::white.withAlpha(0.22f)); g.drawRoundedRectangle(arcBox, 20.0f, 1.0f);
+            g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(20.0f, juce::Font::bold));
+            g.drawText("TRAPPHONE ARCADE", static_cast<int>(arcBox.getX() + 14), static_cast<int>(arcBox.getY() + 18), 260, 24, juce::Justification::left);
+            g.setColour(juce::Colours::white.withAlpha(0.82f)); g.setFont(juce::FontOptions(11.5f));
+            g.drawText("Play games while your FL Studio loop plays!", static_cast<int>(arcBox.getX() + 14), static_cast<int>(arcBox.getY() + 48), 310, 18, juce::Justification::left);
+
+            g.restoreState();
+
+            // Page Indicator Dots
+            const float dotY = 608.0f, dcx = getWidth() * 0.5f;
+            g.setColour(juce::Colours::white.withAlpha(homePage == 0 ? 0.95f : 0.30f));
+            g.fillEllipse(dcx - 10.0f, dotY, 7.0f, 7.0f);
+            g.setColour(juce::Colours::white.withAlpha(homePage == 1 ? 0.95f : 0.30f));
+            g.fillEllipse(dcx + 4.0f, dotY, 7.0f, 7.0f);
+
+            // Pinned Frosted Bottom Dock
+            g.setColour(juce::Colours::white.withAlpha(0.15f));
             g.fillRoundedRectangle(24.0f, getHeight() - 142.0f, getWidth() - 48.0f, 94.0f, 28.0f);
+            return;
         }
-        else if (screen == CallKeypad)
+
+        // Animated Game Loading Splash Screen (FlappyPork / PorkSnake)
+        if ((screen == AppFlappy || screen == AppSnake) && gameLoadProgress < 1.0f)
+        {
+            drawGameSplashScreen(g, juce::Rectangle<float>(30.0f, 105.0f, getWidth() - 60.0f, getHeight() - 165.0f));
+            drawHeader(g, screen == AppFlappy ? "FlappyPork" : "PorkSnake");
+            return;
+        }
+
+        if (screen == CallKeypad)
         {
             drawHeader(g, "PorkCall Keypad");
             if (cheatStatus.isNotEmpty())
@@ -1016,23 +1123,16 @@ public:
         sidePowerBtn.setBounds(getWidth() - 10, 200, 9, 86);
         homeBarBtn.setBounds(getWidth() / 2 - 65, getHeight() - 28, 130, 6);
 
-        // Portrait Home Grid (4x3 + 4 Dock)
-        const int w = 78, h = 92, sx = 34, dx = 86;
-        appPhone.setBounds(sx, 86, w, h); appInsta.setBounds(sx + dx, 86, w, h); appEq.setBounds(sx + dx * 2, 86, w, h); appShp.setBounds(sx + dx * 3, 86, w, h);
-        appRVox.setBounds(sx, 198, w, h); appOzone.setBounds(sx + dx, 198, w, h); appHalf.setBounds(sx + dx * 2, 198, w, h); appSuper.setBounds(sx + dx * 3, 198, w, h);
-        appSat.setBounds(sx, 310, w, h); appBit.setBounds(sx + dx, 310, w, h); appDel.setBounds(sx + dx * 2, 310, w, h); appCandy.setBounds(sx + dx * 3, 310, w, h);
-        appPresets.setBounds(sx, getHeight() - 138, w, h); appSettings.setBounds(sx + dx, getHeight() - 138, w, h);
-        appFlappy.setBounds(sx + dx * 2, getHeight() - 138, w, h); appSnake.setBounds(sx + dx * 3, getHeight() - 138, w, h);
+        layoutHomeIcons();
 
-        // Full-Screen Portrait Replica Apps
         const auto appBounds = juce::Rectangle<int>(26, 56, getWidth() - 52, getHeight() - 104);
         instaReels.setBounds(appBounds);
+        googolApp.setBounds(appBounds);
         rvoxApp.setBounds(appBounds.withTrimmedTop(24).withTrimmedBottom(20));
         ozoneApp.setBounds(appBounds.withTrimmedTop(24).withTrimmedBottom(20));
         halfApp.setBounds(appBounds.withTrimmedTop(24).withTrimmedBottom(20));
         superApp.setBounds(appBounds.withTrimmedTop(24).withTrimmedBottom(20));
 
-        // PorkCall + DTMF Keypad
         callerNameEditor.setBounds(44, 325, getWidth() - 88, 36);
         choosePhotoBtn.setBounds(42, 380, 74, 32); ringBtn.setBounds(122, 380, 82, 32);
         voicemailBtn.setBounds(210, 380, 78, 32); keypadOpenBtn.setBounds(294, 380, 70, 32);
@@ -1071,80 +1171,254 @@ public:
     }
 
 private:
+    void layoutHomeIcons()
+    {
+        const int w = 78, h = 92, sx = 34, dx = 86;
+        const int p0 = static_cast<int>(std::round(homeScrollX));
+        const int p1 = p0 + 380;
+
+        auto placePaged = [this, w, h](juce::Component& c, int x, int y)
+        {
+            c.setBounds(x, y, w, h);
+            const float dist = std::abs(static_cast<float>(x + w / 2) - getWidth() * 0.5f);
+            const float alpha = juce::jlimit(0.0f, 1.0f, 1.55f - (dist / 170.0f));
+            c.setAlpha(alpha);
+            c.setVisible(!isLocked && screen == Home && alpha > 0.04f);
+        };
+
+        // Page 0: 11 Studio FX & Utility Apps
+        placePaged(appRVox,     sx + p0,          178);
+        placePaged(appOzone,    sx + dx + p0,     178);
+        placePaged(appHalf,     sx + dx * 2 + p0, 178);
+        placePaged(appSuper,    sx + dx * 3 + p0, 178);
+
+        placePaged(appShp,      sx + p0,          286);
+        placePaged(appSat,      sx + dx + p0,     286);
+        placePaged(appBit,      sx + dx * 2 + p0, 286);
+        placePaged(appDel,      sx + dx * 3 + p0, 286);
+
+        placePaged(appCandy,    sx + p0,          394);
+        placePaged(appPresets,  sx + dx + p0,     394);
+        placePaged(appSettings, sx + dx * 2 + p0, 394);
+
+        // Page 1: TrapPhone Arcade Games
+        placePaged(appFlappy,   sx + 44 + p1,     190);
+        placePaged(appSnake,    sx + 168 + p1,    190);
+
+        // Pinned 4-App Bottom Dock (PorkCall, InstaMix, Trap·Q4, Googol)
+        const int dockY = getHeight() - 138;
+        appPhone.setBounds(sx, dockY, w, h);
+        appInsta.setBounds(sx + dx, dockY, w, h);
+        appEq.setBounds(sx + dx * 2, dockY, w, h);
+        appGoogol.setBounds(sx + dx * 3, dockY, w, h);
+    }
+
+    void drawGameSplashScreen(juce::Graphics& g, juce::Rectangle<float> area)
+    {
+        const bool isFlap = (screen == AppFlappy);
+        g.setGradientFill(juce::ColourGradient(isFlap ? juce::Colour(0xff0284c7) : juce::Colour(0xff065f46), area.getTopLeft(),
+                                               juce::Colour(0xff090b12), area.getBottomRight(), false));
+        g.fillRoundedRectangle(area, 18.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.18f)); g.drawRoundedRectangle(area, 18.0f, 1.2f);
+
+        g.setColour(juce::Colours::white.withAlpha(0.7f)); g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+        g.drawText("TRAPPHONE ARCADE", area.withTrimmedTop(110.0f).withHeight(18.0f).toNearestInt(), juce::Justification::centred);
+
+        g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(30.0f, juce::Font::bold));
+        g.drawText(isFlap ? "FLAPPY PORK" : "PORK SNAKE", area.withTrimmedTop(135.0f).withHeight(40.0f).toNearestInt(), juce::Justification::centred);
+
+        // Animated progress bar
+        auto bar = juce::Rectangle<float>(area.getX() + 44.0f, area.getCentreY() + 26.0f, area.getWidth() - 88.0f, 10.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.45f)); g.fillRoundedRectangle(bar, 5.0f);
+        g.setColour(isFlap ? juce::Colour(0xfffacc15) : juce::Colour(0xff4ade80));
+        g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * gameLoadProgress), 5.0f);
+
+        g.setColour(juce::Colours::white.withAlpha(0.65f)); g.setFont(juce::FontOptions(11.5f));
+        g.drawText(isFlap ? "Inflating John Pork's wings..." : "Spawning neon apples...",
+                   area.withTrimmedTop(area.getHeight() * 0.5f + 46.0f).withHeight(20.0f).toNearestInt(), juce::Justification::centred);
+    }
+
     void drawHeader(juce::Graphics& g, const juce::String& title)
     {
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(18.5f, juce::Font::bold));
         g.drawText(title, 28, 60, getWidth() - 56, 28, juce::Justification::centred);
     }
 
+    juce::Component* getActiveAppContainer()
+    {
+        switch (screen)
+        {
+            case AppInsta:  return &instaReels;
+            case AppEQ:     return &trapQ4;
+            case AppGoogol: return &googolApp;
+            case AppRVox:   return &rvoxApp;
+            case AppOzone:  return &ozoneApp;
+            case AppHalf:   return &halfApp;
+            case AppSuper:  return &superApp;
+            case AppCandy:  return &candyCam;
+            case AppFlappy: return &flappyGame;
+            case AppSnake:  return &snakeGame;
+            default:        return nullptr;
+        }
+    }
+
     void timerCallback() override
     {
-        pulsePhase += 0.12f;
-        if (isLocked) { repaint(); return; }
+        const bool is30HzTick = ((tickCounter++ & 1) == 0);
+        pulsePhase += 0.06f;
 
+        // 1. Smoothly animate Portrait <-> Landscape window rotation
+        if (std::abs(animWidth - targetWidth) > 1.5f || std::abs(animHeight - targetHeight) > 1.5f)
+        {
+            animWidth  += (targetWidth  - animWidth)  * 0.34f;
+            animHeight += (targetHeight - animHeight) * 0.34f;
+            if (std::abs(animWidth - targetWidth) < 2.0f)   animWidth = targetWidth;
+            if (std::abs(animHeight - targetHeight) < 2.0f) animHeight = targetHeight;
+            setSize(static_cast<int>(std::round(animWidth)), static_cast<int>(std::round(animHeight)));
+        }
+
+        // 2. Smooth App Open/Close Zoom & Fade Transition
+        if (appTransition < 1.0f)
+        {
+            appTransition = std::min(1.0f, appTransition + 0.09f);
+            const float ease = 1.0f - std::pow(1.0f - appTransition, 3.0f);
+            if (auto* active = getActiveAppContainer())
+            {
+                if (appTransition >= 0.999f)
+                {
+                    active->setTransform(juce::AffineTransform());
+                    active->setAlpha(1.0f);
+                }
+                else
+                {
+                    const float sc = 0.91f + 0.09f * ease;
+                    const float cx = active->getX() + active->getWidth() * 0.5f;
+                    const float cy = active->getY() + active->getHeight() * 0.5f;
+                    active->setTransform(juce::AffineTransform::scale(sc, sc, cx, cy));
+                    active->setAlpha(ease);
+                }
+            }
+        }
+
+        // 3. Passive Fame / Clout growth whenever TrapPhone is active (30Hz)
+        if (is30HzTick && !isLocked && proc.apvts.getRawParameterValue("bypass")->load() < 0.5f)
+        {
+            const bool audioPlaying = std::max(proc.peakL.load(), proc.peakR.load()) > 0.015f;
+            instaReels.registerTrapPhoneUsage(audioPlaying);
+        }
+
+        if (isLocked) { if (is30HzTick) repaint(); return; }
+
+        // 4. Home Screen Spring Swipe Physics (60Hz)
         if (screen == Home)
         {
-            appPhone.isActiveDot = proc.apvts.getRawParameterValue("rev_wet")->load() > 0.01f;
-            appInsta.isActiveDot = proc.apvts.getRawParameterValue("insta_scroll")->load() > 0.5f;
-            appEq.isActiveDot    = proc.apvts.getRawParameterValue("eq_on")->load() > 0.5f;
-            appShp.isActiveDot   = proc.apvts.getRawParameterValue("shp_on")->load() > 0.5f;
-            appRVox.isActiveDot  = proc.apvts.getRawParameterValue("rvox_on")->load() > 0.5f;
-            appOzone.isActiveDot = proc.apvts.getRawParameterValue("oz_on")->load() > 0.5f;
-            appHalf.isActiveDot  = proc.apvts.getRawParameterValue("ht_on")->load() > 0.5f;
-            appSuper.isActiveDot = proc.apvts.getRawParameterValue("sm_on")->load() > 0.5f;
-            appSat.isActiveDot   = proc.apvts.getRawParameterValue("sat_on")->load() > 0.5f;
-            appBit.isActiveDot   = proc.apvts.getRawParameterValue("bit_on")->load() > 0.5f;
-            appDel.isActiveDot   = proc.apvts.getRawParameterValue("del_on")->load() > 0.5f;
+            if (!homeSwipeActive)
+            {
+                const float targetX = homePage * -380.0f;
+                if (std::abs(targetX - homeScrollX) > 0.5f)
+                {
+                    homeScrollX += (targetX - homeScrollX) * 0.24f;
+                    if (std::abs(targetX - homeScrollX) <= 0.6f) homeScrollX = targetX;
+                    layoutHomeIcons();
+                }
+            }
+            if (is30HzTick)
+            {
+                appPhone.isActiveDot = proc.apvts.getRawParameterValue("rev_wet")->load() > 0.01f;
+                appInsta.isActiveDot = proc.apvts.getRawParameterValue("insta_scroll")->load() > 0.5f;
+                appEq.isActiveDot    = proc.apvts.getRawParameterValue("eq_on")->load() > 0.5f;
+                appShp.isActiveDot   = proc.apvts.getRawParameterValue("shp_on")->load() > 0.5f;
+                appRVox.isActiveDot  = proc.apvts.getRawParameterValue("rvox_on")->load() > 0.5f;
+                appOzone.isActiveDot = proc.apvts.getRawParameterValue("oz_on")->load() > 0.5f;
+                appHalf.isActiveDot  = proc.apvts.getRawParameterValue("ht_on")->load() > 0.5f;
+                appSuper.isActiveDot = proc.apvts.getRawParameterValue("sm_on")->load() > 0.5f;
+                appSat.isActiveDot   = proc.apvts.getRawParameterValue("sat_on")->load() > 0.5f;
+                appBit.isActiveDot   = proc.apvts.getRawParameterValue("bit_on")->load() > 0.5f;
+                appDel.isActiveDot   = proc.apvts.getRawParameterValue("del_on")->load() > 0.5f;
+            }
             repaint();
+            return;
         }
-        else if (screen == AppEQ)    trapQ4.tick();
-        else if (screen == AppInsta) instaReels.tick();
-        else if (screen == AppRVox)  rvoxApp.tick();
-        else if (screen == AppOzone) ozoneApp.tick();
-        else if (screen == AppHalf)  halfApp.tick();
-        else if (screen == AppShp)   shaperGraph.repaint();
-        else if (screen == AppCandy) candyCam.tick();
-        else if (screen == AppFlappy) flappyGame.tick();
-        else if (screen == AppSnake) snakeGame.tick();
-        else repaint();
+
+        // 5. Game Loading Splash Screen Progress (60Hz)
+        if ((screen == AppFlappy || screen == AppSnake) && gameLoadProgress < 1.0f)
+        {
+            gameLoadProgress = std::min(1.0f, gameLoadProgress + 0.024f);
+            if (gameLoadProgress >= 1.0f)
+            {
+                appTransition = 0.0f;
+                updateVisibility();
+                if (screen == AppSnake) snakeGame.grabKeyboardFocus();
+            }
+            repaint();
+            return;
+        }
+
+        // 6. Active App Ticks (Trap·Q⁴ runs full 60Hz; others run clean 30Hz)
+        if (screen == AppEQ) { trapQ4.tick(); return; }
+
+        if (is30HzTick)
+        {
+            if      (screen == AppInsta)  instaReels.tick();
+            else if (screen == AppGoogol) googolApp.tick();
+            else if (screen == AppRVox)   rvoxApp.tick();
+            else if (screen == AppOzone)  ozoneApp.tick();
+            else if (screen == AppHalf)   halfApp.tick();
+            else if (screen == AppShp)    shaperGraph.repaint();
+            else if (screen == AppCandy)  candyCam.tick();
+            else if (screen == AppFlappy) flappyGame.tick();
+            else if (screen == AppSnake)  snakeGame.tick();
+            else repaint();
+        }
+    }
+
+    void updateTargetSize()
+    {
+        targetWidth  = isLandscape() ? 940.0f : 406.0f;
+        targetHeight = isLandscape() ? 540.0f : 780.0f;
     }
 
     void setScreen(Screen s)
     {
+        // Reset transform on previous app cleanly
+        if (auto* prev = getActiveAppContainer()) { prev->setTransform(juce::AffineTransform()); prev->setAlpha(1.0f); }
         screen = s;
-        updateOrientationAndVisibility();
-        if (s == AppSnake) snakeGame.grabKeyboardFocus();
+        appTransition = 0.0f;
+        gameLoadProgress = (s == AppFlappy || s == AppSnake) ? 0.0f : 1.0f;
+        updateTargetSize();
+        updateVisibility();
+        if (s == AppGoogol) googolApp.grabKeyboardFocus();
     }
 
-    void updateOrientationAndVisibility()
+    void updateVisibility()
     {
-        const int targetW = isLandscape() ? 940 : 406;
-        const int targetH = isLandscape() ? 540 : 780;
-        if (getWidth() != targetW || getHeight() != targetH)
-            setSize(targetW, targetH);
-
         const bool u = !isLocked;
         homeBarBtn.setVisible(u);
         auto show = [u](bool cond) { return u && cond; };
 
         const bool isHome = show(screen == Home), isInc = show(screen == CallIncoming), isAns = show(screen == CallAnswered);
         const bool isDec = show(screen == CallDeclined), isKey = show(screen == CallKeypad);
-        const bool isInsta = show(screen == AppInsta), isEQ = show(screen == AppEQ), isRVox = show(screen == AppRVox), isOz = show(screen == AppOzone);
-        const bool isHt = show(screen == AppHalf), isSm = show(screen == AppSuper), isSat = show(screen == AppSat), isBit = show(screen == AppBit);
-        const bool isDel = show(screen == AppDel), isShp = show(screen == AppShp), isCandy = show(screen == AppCandy);
-        const bool isPre = show(screen == AppPresets), isSet = show(screen == AppSettings), isFlap = show(screen == AppFlappy), isSnk = show(screen == AppSnake);
+        const bool isInsta = show(screen == AppInsta), isEQ = show(screen == AppEQ), isGoo = show(screen == AppGoogol);
+        const bool isRVox = show(screen == AppRVox), isOz = show(screen == AppOzone), isHt = show(screen == AppHalf), isSm = show(screen == AppSuper);
+        const bool isSat = show(screen == AppSat), isBit = show(screen == AppBit), isDel = show(screen == AppDel), isShp = show(screen == AppShp);
+        const bool isCandy = show(screen == AppCandy), isPre = show(screen == AppPresets), isSet = show(screen == AppSettings);
+        const bool isFlap = show(screen == AppFlappy && gameLoadProgress >= 1.0f);
+        const bool isSnk  = show(screen == AppSnake  && gameLoadProgress >= 1.0f);
 
-        appPhone.setVisible(isHome); appInsta.setVisible(isHome); appEq.setVisible(isHome); appShp.setVisible(isHome);
-        appRVox.setVisible(isHome); appOzone.setVisible(isHome); appHalf.setVisible(isHome); appSuper.setVisible(isHome);
-        appSat.setVisible(isHome); appBit.setVisible(isHome); appDel.setVisible(isHome); appCandy.setVisible(isHome);
-        appPresets.setVisible(isHome); appSettings.setVisible(isHome); appFlappy.setVisible(isHome); appSnake.setVisible(isHome);
+        // Dock icons visible on Home
+        appPhone.setVisible(isHome); appInsta.setVisible(isHome); appEq.setVisible(isHome); appGoogol.setVisible(isHome);
+        if (isHome)
+            layoutHomeIcons();
+        else
+        {
+            appRVox.setVisible(false); appOzone.setVisible(false); appHalf.setVisible(false); appSuper.setVisible(false);
+            appShp.setVisible(false); appSat.setVisible(false); appBit.setVisible(false); appDel.setVisible(false);
+            appCandy.setVisible(false); appPresets.setVisible(false); appSettings.setVisible(false);
+            appFlappy.setVisible(false); appSnake.setVisible(false);
+        }
 
-        instaReels.setVisible(isInsta);
-        trapQ4.setVisible(isEQ);
-        rvoxApp.setVisible(isRVox);
-        ozoneApp.setVisible(isOz);
-        halfApp.setVisible(isHt);
-        superApp.setVisible(isSm);
+        instaReels.setVisible(isInsta); trapQ4.setVisible(isEQ); googolApp.setVisible(isGoo);
+        rvoxApp.setVisible(isRVox); ozoneApp.setVisible(isOz); halfApp.setVisible(isHt); superApp.setVisible(isSm);
 
         callerNameEditor.setVisible(isInc); choosePhotoBtn.setVisible(isInc); ringBtn.setVisible(isInc);
         voicemailBtn.setVisible(isInc); keypadOpenBtn.setVisible(isInc); answerBtn.setVisible(isInc); declineBtn.setVisible(isInc);
@@ -1200,17 +1474,23 @@ private:
     StudioLookAndFeel studioLnf;
     PhoneVerbAudioProcessor& proc;
     Screen screen = CallIncoming;
-    bool isLocked = false;
-    float pulsePhase = 0.0f;
+    bool isLocked = false, homeSwipeActive = false;
+    int homePage = 0, tickCounter = 0;
+    float pulsePhase = 0.0f, homeScrollX = 0.0f, homeSwipeStartX = 0.0f, homeSwipeStartScroll = 0.0f;
+    float animWidth = 406.0f, animHeight = 780.0f, targetWidth = 406.0f, targetHeight = 780.0f;
+    float appTransition = 1.0f, gameLoadProgress = 1.0f;
+
     juce::String dialedNumber, cheatStatus;
     juce::Image callerImage, customWallpaper;
     std::unique_ptr<juce::FileChooser> fileChooser;
 
     juce::TextButton sidePowerBtn, homeBarBtn;
     AppIconButton appPhone, appInsta, appEq, appShp, appRVox, appOzone, appHalf, appSuper, appSat, appBit, appDel, appCandy, appPresets, appSettings, appFlappy, appSnake;
+    GoogolIconButton appGoogol;
 
     InstaMixReelsComponent instaReels;
     TrapQ4Component trapQ4;
+    GoogolDinoApp googolApp;
     RVoxReplicaApp rvoxApp;
     OzoneReplicaApp ozoneApp;
     HalfTimeReplicaApp halfApp;
