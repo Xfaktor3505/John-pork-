@@ -9,7 +9,36 @@
 #include <vector>
 
 // ==============================================================================
-// OS 14 Shared State (Hardware, Durability, Control Center, Macros, Analytics)
+// Liquid Glass Rendering Helpers (TrapPhone OS 17)
+// ==============================================================================
+namespace OS14Glass
+{
+    inline void fillGlassPanel(juce::Graphics& g, juce::Rectangle<float> r, float radius,
+                               juce::Colour tint = juce::Colour(0xff0f172a), float baseAlpha = 0.72f)
+    {
+        // Deep frosted glass body
+        g.setGradientFill(juce::ColourGradient(tint.brighter(0.18f).withAlpha(baseAlpha), r.getTopLeft(),
+                                               tint.darker(0.35f).withAlpha(std::min(0.95f, baseAlpha + 0.14f)), r.getBottomRight(), false));
+        g.fillRoundedRectangle(r, radius);
+
+        // Specular top-edge liquid sheen
+        juce::Path clip; clip.addRoundedRectangle(r, radius);
+        g.saveState();
+        g.reduceClipRegion(clip);
+        g.setGradientFill(juce::ColourGradient(juce::Colours::white.withAlpha(0.20f), r.getX(), r.getY(),
+                                               juce::Colours::transparentBlack, r.getX(), r.getY() + r.getHeight() * 0.38f, false));
+        g.fillRect(r.withHeight(r.getHeight() * 0.38f));
+        g.restoreState();
+
+        // Crisp refractive outer rim + subtle inner highlight
+        g.setGradientFill(juce::ColourGradient(juce::Colours::white.withAlpha(0.45f), r.getTopLeft(),
+                                               juce::Colours::white.withAlpha(0.12f), r.getBottomRight(), false));
+        g.drawRoundedRectangle(r, radius, 1.35f);
+    }
+}
+
+// ==============================================================================
+// OS 14-17 Shared State (Hardware, Durability, Control Center, Macros, Telemetry)
 // ==============================================================================
 struct OS14State
 {
@@ -23,6 +52,17 @@ struct OS14State
     std::atomic<float> sideDriveDb    { 0.0f };  // -6..+12 dB from Vol Up/Down
     std::atomic<int>   magSafeCase    { 0 };     // 0=None, 1=TubePack, 2=OtterBoxClip, 3=VintageClear
 
+    // OS 17 Global Parallel Mix, Auto-Gain & Focus Mode
+    std::atomic<float> parallelMix    { 1.0f };  // 0..1 Global Dry/Wet
+    std::atomic<bool>  autoGainOn     { false }; // RMS Auto-Gain Match
+    std::atomic<int>   focusMode      { 0 };     // 0=All, 1=Vocal, 2=808/Drums, 3=Mastering, 4=Brainrot
+
+    // OS 17 Live Mix Telemetry (Powers Stocks Candlestick App & Mini-Widgets)
+    std::atomic<float> liveLufs       { -24.0f };
+    std::atomic<float> liveSubEnergy  { 0.0f };
+    std::atomic<float> liveStereoWidth{ 0.5f };
+    std::atomic<float> liveClipRate   { 0.0f };
+
     // Durability Physics
     std::atomic<float> batteryPct     { 100.0f };
     std::atomic<bool>  isCharging     { false };
@@ -35,8 +75,8 @@ struct OS14State
 
     // Creative App Params
     std::atomic<bool>  mapsOn         { false };
-    std::atomic<float> mapsX          { 0.0f };  // -1..1
-    std::atomic<float> mapsY          { 0.2f };  // -1..1
+    std::atomic<float> mapsX          { 0.0f };
+    std::atomic<float> mapsY          { 0.2f };
     std::atomic<bool>  mapsDriveBy    { false };
 
     std::atomic<int>   weatherMode    { 0 };     // 0=Clear, 1=Rain, 2=Blizzard, 3=Heatwave, 4=Storm
@@ -72,6 +112,7 @@ struct OS14State
         cellBars.store(4); brightness.store(0.5f); speakerSim.store(0);
         dndMode.store(false); rotationLock.store(false); silentMode.store(0);
         sideDriveDb.store(0.0f); magSafeCase.store(0);
+        parallelMix.store(1.0f); autoGainOn.store(false); focusMode.store(0);
         batteryPct.store(100.0f); isCharging.store(false);
         crackLevel.store(0); waterLevel.store(0.0f); inBagOfRice.store(false);
         mapsOn.store(false); mapsDriveBy.store(false);
@@ -81,7 +122,7 @@ struct OS14State
 };
 
 // ==============================================================================
-// OS 14 Audio DSP Engine (Lightweight, Zero-Allocation in processBlock)
+// OS 14-17 Audio DSP Engine (Lightweight, Zero-Allocation in processBlock)
 // ==============================================================================
 class OS14DSP
 {
@@ -147,19 +188,19 @@ public:
 
         // 2. MagSafe Analog Color
         const int ms = st.magSafeCase.load(std::memory_order_relaxed);
-        if (ms == 1) // Tube Pack
+        if (ms == 1)
         {
             const float d = 1.6f * jbMult;
             l = std::tanh(l * d + 0.08f * l * l);
             r = std::tanh(r * d + 0.08f * r * r);
         }
-        else if (ms == 2) // OtterBox Hard Clipper
+        else if (ms == 2)
         {
             const float d = 2.2f * jbMult;
             l = juce::jlimit(-0.82f, 0.82f, l * d);
             r = juce::jlimit(-0.82f, 0.82f, r * d);
         }
-        else if (ms == 3) // Yellowed Clear Case (Vintage Tape)
+        else if (ms == 3)
         {
             lpState[0] += 0.25f * (l - lpState[0]);
             lpState[1] += 0.25f * (r - lpState[1]);
@@ -173,7 +214,7 @@ public:
         {
             const float wMix = st.weatherMix.load(std::memory_order_relaxed);
             const float n = nextNoise();
-            if (wMode == 1) // Rain: warm LP + rain hiss
+            if (wMode == 1)
             {
                 lpState[0] += 0.16f * (l - lpState[0]);
                 lpState[1] += 0.16f * (r - lpState[1]);
@@ -181,7 +222,7 @@ public:
                 l = l * (1.0f - wMix * 0.65f) + lpState[0] * (wMix * 0.65f) + rain;
                 r = r * (1.0f - wMix * 0.65f) + lpState[1] * (wMix * 0.65f) - rain * 0.8f;
             }
-            else if (wMode == 2) // Blizzard: icy air + shimmer
+            else if (wMode == 2)
             {
                 hpState[0] += 0.15f * (l - hpState[0]);
                 hpState[1] += 0.15f * (r - hpState[1]);
@@ -189,12 +230,12 @@ public:
                 l += hiL * wMix * 0.7f * jbMult + n * 0.012f * wMix;
                 r += hiR * wMix * 0.7f * jbMult + n * 0.012f * wMix;
             }
-            else if (wMode == 3) // Heatwave: warm saturation
+            else if (wMode == 3)
             {
                 l = l * (1.0f - wMix * 0.6f) + std::tanh(l * (2.5f * jbMult)) * (wMix * 0.6f);
                 r = r * (1.0f - wMix * 0.6f) + std::tanh(r * (2.5f * jbMult)) * (wMix * 0.6f);
             }
-            else if (wMode == 4) // Thunderstorm: dark hall + sub rumble
+            else if (wMode == 4)
             {
                 bathState[0] = bathState[0] * 0.92f + l * 0.08f;
                 bathState[1] = bathState[1] * 0.92f + r * 0.08f;
@@ -284,7 +325,7 @@ public:
             r = holdR * drop;
         }
 
-        // 8. Durability Physics (Battery Sag, Charging Boost, Cracks, Water Damage)
+        // 8. Durability Physics
         const float bat = st.batteryPct.load(std::memory_order_relaxed);
         if (st.isCharging.load(std::memory_order_relaxed))
         {
@@ -299,10 +340,7 @@ public:
         }
 
         const int cracks = st.crackLevel.load(std::memory_order_relaxed);
-        if (cracks > 0 && nextNoise() > (0.996f - cracks * 0.004f))
-        {
-            l *= -0.4f; r *= -0.4f;
-        }
+        if (cracks > 0 && nextNoise() > (0.996f - cracks * 0.004f)) { l *= -0.4f; r *= -0.4f; }
 
         const float water = st.waterLevel.load(std::memory_order_relaxed);
         if (water > 0.01f)
@@ -318,44 +356,34 @@ public:
 
         // 9. CarPlay / AirPlay Speaker Simulator
         const int spk = st.speakerSim.load(std::memory_order_relaxed);
-        if (spk == 1) // 2006 Civic (rattling trunk sub)
+        if (spk == 1)
         {
-            lpState[0] += 0.06f * (l - lpState[0]);
-            lpState[1] += 0.06f * (r - lpState[1]);
-            l = std::tanh(l + lpState[0] * 1.35f) * 0.9f;
-            r = std::tanh(r + lpState[1] * 1.35f) * 0.9f;
+            lpState[0] += 0.06f * (l - lpState[0]); lpState[1] += 0.06f * (r - lpState[1]);
+            l = std::tanh(l + lpState[0] * 1.35f) * 0.9f; r = std::tanh(r + lpState[1] * 1.35f) * 0.9f;
         }
-        else if (spk == 2) // Club Bathroom
+        else if (spk == 2)
         {
-            bathState[0] += 0.055f * (l - bathState[0]);
-            bathState[1] += 0.055f * (r - bathState[1]);
-            l = bathState[0] * 0.95f;
-            r = bathState[1] * 0.95f;
+            bathState[0] += 0.055f * (l - bathState[0]); bathState[1] += 0.055f * (r - bathState[1]);
+            l = bathState[0] * 0.95f; r = bathState[1] * 0.95f;
         }
-        else if (spk == 3) // Gas Station Speaker
+        else if (spk == 3)
         {
-            hpState[0] += 0.14f * (l - hpState[0]);
-            hpState[1] += 0.14f * (r - hpState[1]);
+            hpState[0] += 0.14f * (l - hpState[0]); hpState[1] += 0.14f * (r - hpState[1]);
             const float m = 0.5f * ((l - hpState[0]) + (r - hpState[1]));
             l = r = std::tanh(m * 2.4f) * 0.72f;
         }
-        else if (spk == 4) // AirPods (V-shaped)
-        {
-            l = std::tanh(l * 1.15f);
-            r = std::tanh(r * 1.15f);
-        }
-        else if (spk == 5) // Phone on Bed (narrow mono)
+        else if (spk == 4) { l = std::tanh(l * 1.15f); r = std::tanh(r * 1.15f); }
+        else if (spk == 5)
         {
             hpState[0] += 0.18f * (l - hpState[0]);
             const float m = 0.5f * (l + r) - hpState[0] * 0.7f;
             l = r = m * 0.8f;
         }
 
-        // 10. Do Not Disturb (soft low-pass)
+        // 10. Do Not Disturb
         if (st.dndMode.load(std::memory_order_relaxed))
         {
-            lpState[0] += 0.12f * (l - lpState[0]);
-            lpState[1] += 0.12f * (r - lpState[1]);
+            lpState[0] += 0.12f * (l - lpState[0]); lpState[1] += 0.12f * (r - lpState[1]);
             l = lpState[0]; r = lpState[1];
         }
 
@@ -364,8 +392,7 @@ public:
         {
             alarmPhase += 1.0 / sr;
             const double beatLen = 60.0 / std::max(40.0, bpm);
-            const double beatPos = std::fmod(alarmPhase, beatLen) / beatLen;
-            if (beatPos < 0.18)
+            if (std::fmod(alarmPhase, beatLen) / beatLen < 0.18)
             {
                 const float ping = std::sin(static_cast<float>(alarmPhase * 2.0 * 3.14159265 * 1760.0)) * 0.14f;
                 l += ping; r += ping;
@@ -374,44 +401,26 @@ public:
 
         // 12. Apple Wallet Master-Bus Card Color
         const int card = st.walletCard.load(std::memory_order_relaxed);
-        if (card == 1) // Black Amex: Clean Transparent Mastering Limiter
+        if (card == 1)      { l = std::tanh(l * 1.45f) * 0.94f; r = std::tanh(r * 1.45f) * 0.94f; }
+        else if (card == 2)
         {
-            l = std::tanh(l * 1.45f) * 0.94f;
-            r = std::tanh(r * 1.45f) * 0.94f;
-        }
-        else if (card == 2) // Apple Card: Crisp Titanium Air Sheen
-        {
-            airState[0] += 0.28f * (l - airState[0]);
-            airState[1] += 0.28f * (r - airState[1]);
+            airState[0] += 0.28f * (l - airState[0]); airState[1] += 0.28f * (r - airState[1]);
             l = std::tanh((l + (l - airState[0]) * 0.45f) * 1.1f);
             r = std::tanh((r + (r - airState[1]) * 0.45f) * 1.1f);
         }
-        else if (card == 3) // Declined Debit Card: Gritty Crushed Lo-Fi
+        else if (card == 3)
         {
-            if (++crushCnt >= 5)
-            {
-                crushCnt = 0;
-                holdL = std::round(l * 31.0f) / 31.0f;
-                holdR = std::round(r * 31.0f) / 31.0f;
-            }
-            l = std::tanh(holdL * 1.6f) * 0.85f;
-            r = std::tanh(holdR * 1.6f) * 0.85f;
+            if (++crushCnt >= 5) { crushCnt = 0; holdL = std::round(l * 31.0f) / 31.0f; holdR = std::round(r * 31.0f) / 31.0f; }
+            l = std::tanh(holdL * 1.6f) * 0.85f; r = std::tanh(holdR * 1.6f) * 0.85f;
         }
-        else if (card == 4) // EBT Card: Aggressive Clip-To-Zero Loudness
+        else if (card == 4) { const float d = 2.8f * jbMult; l = juce::jlimit(-0.92f, 0.92f, l * d); r = juce::jlimit(-0.92f, 0.92f, r * d); }
+        else if (card == 5)
         {
-            const float d = 2.8f * jbMult;
-            l = juce::jlimit(-0.92f, 0.92f, l * d);
-            r = juce::jlimit(-0.92f, 0.92f, r * d);
-        }
-        else if (card == 5) // Gift Card: Warm Vintage Tape Glue
-        {
-            lpState[0] += 0.30f * (l - lpState[0]);
-            lpState[1] += 0.30f * (r - lpState[1]);
-            l = std::tanh(lpState[0] * 1.55f) * 0.92f;
-            r = std::tanh(lpState[1] * 1.55f) * 0.92f;
+            lpState[0] += 0.30f * (l - lpState[0]); lpState[1] += 0.30f * (r - lpState[1]);
+            l = std::tanh(lpState[0] * 1.55f) * 0.92f; r = std::tanh(lpState[1] * 1.55f) * 0.92f;
         }
 
-        // 13. Working Left-Side Silent Switch (Dim -12dB or Mono Check)
+        // 13. Working Left-Side Silent Switch
         const int sil = st.silentMode.load(std::memory_order_relaxed);
         if (sil == 1) { l *= 0.25f; r *= 0.25f; }
         else if (sil == 2) { const float m = 0.5f * (l + r); l = r = m; }
@@ -434,15 +443,19 @@ private:
 };
 
 // ==============================================================================
-// Dynamic Island Quick-FX Toggle Drawer (Works From Any App)
+// Dynamic Island Quick-FX Toggle Drawer + Live A/B Compare (Liquid Glass)
 // ==============================================================================
 class OS14QuickFxDrawer : public juce::Component
 {
 public:
     struct FxEntry { juce::String name; juce::String paramId; };
 
-    OS14QuickFxDrawer(juce::AudioProcessorValueTreeState& state, std::function<void()> onCloseCb)
-        : apvts(state), onClose(std::move(onCloseCb))
+    OS14QuickFxDrawer(juce::AudioProcessorValueTreeState& state,
+                      std::function<void()> onCloseCb,
+                      std::function<void(int)> onSwitchAbCb = nullptr,
+                      std::function<void()> onCopyAbCb = nullptr)
+        : apvts(state), onClose(std::move(onCloseCb)),
+          onSwitchAb(std::move(onSwitchAbCb)), onCopyAb(std::move(onCopyAbCb))
     {
         entries = {
             { "TrapQ4",    "eq_on" },   { "R-Pork",    "rvox_on" }, { "iMaster",  "oz_on" },
@@ -450,6 +463,15 @@ public:
             { "Retro-20",  "rc_on" },   { "GrossPork", "gb_on" },   { "BeatBend", "shp_on" },
             { "DeepFry",   "sat_on" },  { "PotatoFi",  "bit_on" },  { "EchoGram", "del_on" }
         };
+
+        slotABtn.setButtonText("Chain A");
+        slotABtn.onClick = [this] { activeAb = 0; if (onSwitchAb) onSwitchAb(0); refreshColors(); };
+        slotBBtn.setButtonText("Chain B");
+        slotBBtn.onClick = [this] { activeAb = 1; if (onSwitchAb) onSwitchAb(1); refreshColors(); };
+        copyAbBtn.setButtonText("Copy A->B");
+        copyAbBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff334155));
+        copyAbBtn.onClick = [this] { if (onCopyAb) onCopyAb(); refreshColors(); };
+        addAndMakeVisible(slotABtn); addAndMakeVisible(slotBBtn); addAndMakeVisible(copyAbBtn);
 
         for (size_t i = 0; i < entries.size(); ++i)
         {
@@ -491,8 +513,14 @@ public:
         return n;
     }
 
+    void setActiveAb(int slot) { activeAb = slot; refreshColors(); }
+
     void refreshColors()
     {
+        slotABtn.setColour(juce::TextButton::buttonColourId, activeAb == 0 ? juce::Colour(0xff0284c7) : juce::Colour(0xff1e293b));
+        slotBBtn.setColour(juce::TextButton::buttonColourId, activeAb == 1 ? juce::Colour(0xffa855f7) : juce::Colour(0xff1e293b));
+        copyAbBtn.setButtonText(activeAb == 0 ? "Copy A->B" : "Copy B->A");
+
         for (size_t i = 0; i < entries.size(); ++i)
         {
             const bool on = apvts.getRawParameterValue(entries[i].paramId)->load() > 0.5f;
@@ -503,42 +531,47 @@ public:
 
     void resized() override
     {
-        const int pad = 12, cols = 3, bw = (getWidth() - pad * 2 - 12) / cols, bh = 32;
+        const int pad = 12, cols = 3, bw = (getWidth() - pad * 2 - 12) / cols, bh = 30;
+        slotABtn.setBounds(pad, 38, bw, 26);
+        slotBBtn.setBounds(pad + bw + 6, 38, bw, 26);
+        copyAbBtn.setBounds(pad + (bw + 6) * 2, 38, bw, 26);
+
         for (size_t i = 0; i < btns.size(); ++i)
             btns[i]->setBounds(pad + static_cast<int>(i % cols) * (bw + 6),
-                               42 + static_cast<int>(i / cols) * (bh + 6), bw, bh);
-        killAllBtn.setBounds(pad, getHeight() - 40, (getWidth() - pad * 2 - 8) / 2, 30);
-        closeBtn.setBounds(pad + (getWidth() - pad * 2 - 8) / 2 + 8, getHeight() - 40, (getWidth() - pad * 2 - 8) / 2, 30);
+                               72 + static_cast<int>(i / cols) * (bh + 6), bw, bh);
+        killAllBtn.setBounds(pad, getHeight() - 38, (getWidth() - pad * 2 - 8) / 2, 28);
+        closeBtn.setBounds(pad + (getWidth() - pad * 2 - 8) / 2 + 8, getHeight() - 38, (getWidth() - pad * 2 - 8) / 2, 28);
     }
 
     void paint(juce::Graphics& g) override
     {
-        auto b = getLocalBounds().toFloat();
-        g.setColour(juce::Colour(0xee0b0f19));
-        g.fillRoundedRectangle(b, 20.0f);
-        g.setColour(juce::Colour(0xff38bdf8).withAlpha(0.55f));
-        g.drawRoundedRectangle(b, 20.0f, 1.5f);
+        OS14Glass::fillGlassPanel(g, getLocalBounds().toFloat(), 22.0f, juce::Colour(0xff0b1220), 0.88f);
         g.setColour(juce::Colours::white);
-        g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
-        g.drawText("QUICK FX TRAY  (" + juce::String(countActiveFx()) + " ACTIVE)", 12, 10, getWidth() - 24, 22, juce::Justification::centred);
+        g.setFont(juce::FontOptions(12.5f, juce::Font::bold));
+        g.drawText("DYNAMIC ISLAND  •  " + juce::String(countActiveFx()) + " FX ON  •  SLOT " + (activeAb == 0 ? "A" : "B"),
+                   12, 10, getWidth() - 24, 20, juce::Justification::centred);
     }
 
 private:
     juce::AudioProcessorValueTreeState& apvts;
     std::function<void()> onClose;
+    std::function<void(int)> onSwitchAb;
+    std::function<void()> onCopyAb;
+    int activeAb = 0;
     std::vector<FxEntry> entries;
     std::vector<std::unique_ptr<juce::TextButton>> btns;
-    juce::TextButton killAllBtn, closeBtn;
+    juce::TextButton slotABtn, slotBBtn, copyAbBtn, killAllBtn, closeBtn;
 };
 
 // ==============================================================================
-// Swipe-Down Control Center Overlay (5G Crunch, Brightness, Speakers, Durability)
+// Swipe-Down Control Center Overlay (Parallel Mix, Auto-Gain, Focus Modes, Glass)
 // ==============================================================================
 class OS14ControlCenter : public juce::Component
 {
 public:
-    OS14ControlCenter(OS14State& s, std::function<void()> onCloseCb)
-        : st(s), onClose(std::move(onCloseCb))
+    OS14ControlCenter(OS14State& s, std::function<void()> onCloseCb,
+                      std::function<void(int)> onFocusModeCb = nullptr)
+        : st(s), onClose(std::move(onCloseCb)), onFocusMode(std::move(onFocusModeCb))
     {
         cellBtn.onClick = [this] { st.cellBars.store((st.cellBars.load() + 4) % 5); syncLabels(); };
         dndBtn.onClick  = [this] { st.dndMode.store(!st.dndMode.load()); syncLabels(); };
@@ -546,17 +579,37 @@ public:
         spkBtn.onClick  = [this] { st.speakerSim.store((st.speakerSim.load() + 1) % 6); syncLabels(); };
         magBtn.onClick  = [this] { st.magSafeCase.store((st.magSafeCase.load() + 1) % 4); syncLabels(); };
 
+        focusBtn.onClick = [this]
+        {
+            const int next = (st.focusMode.load() + 1) % 5;
+            st.focusMode.store(next);
+            if (onFocusMode) onFocusMode(next);
+            syncLabels();
+        };
+
+        autoGainBtn.onClick = [this]
+        {
+            st.autoGainOn.store(!st.autoGainOn.load());
+            syncLabels();
+        };
+
+        mixSlider.setSliderStyle(juce::Slider::LinearHorizontal);
+        mixSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+        mixSlider.setRange(0.0, 1.0, 0.01);
+        mixSlider.setValue(1.0);
+        mixSlider.onValueChange = [this] { st.parallelMix.store(static_cast<float>(mixSlider.getValue())); repaint(); };
+
         brightSlider.setSliderStyle(juce::Slider::LinearHorizontal);
         brightSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         brightSlider.setRange(0.0, 1.0, 0.01);
         brightSlider.setValue(0.5);
         brightSlider.onValueChange = [this] { st.brightness.store(static_cast<float>(brightSlider.getValue())); };
 
-        dropBtn.setButtonText("Drop Phone (Crack)");
+        dropBtn.setButtonText("Drop (Crack)");
         dropBtn.onClick = [this] { st.crackLevel.store(std::min(3, st.crackLevel.load() + 1)); st.pushBanner("APPLECARE", "Screen Cracked!", "Audio glitching. Tap Repair in Control Center."); syncLabels(); };
-        repairBtn.setButtonText("AppleCare Repair");
+        repairBtn.setButtonText("AppleCare Fix");
         repairBtn.onClick = [this] { st.crackLevel.store(0); st.waterLevel.store(0.0f); st.inBagOfRice.store(false); syncLabels(); };
-        waterBtn.setButtonText("Dunk in Water");
+        waterBtn.setButtonText("Dunk Water");
         waterBtn.onClick = [this] { st.waterLevel.store(0.95f); st.inBagOfRice.store(false); st.pushBanner("LIQUID DETECTED", "Water in Port!", "Put phone in Bag of Rice to dry out."); syncLabels(); };
         riceBtn.setButtonText("Bag of Rice");
         riceBtn.onClick = [this] { st.inBagOfRice.store(true); syncLabels(); };
@@ -566,7 +619,9 @@ public:
         closeBtn.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff2563eb));
         closeBtn.onClick = [this] { if (onClose) onClose(); };
 
-        for (auto* c : std::initializer_list<juce::Component*>{ &cellBtn, &dndBtn, &rotBtn, &spkBtn, &magBtn, &brightSlider, &dropBtn, &repairBtn, &waterBtn, &riceBtn, &chargeBtn, &closeBtn })
+        for (auto* c : std::initializer_list<juce::Component*>{
+            &focusBtn, &autoGainBtn, &mixSlider, &cellBtn, &dndBtn, &rotBtn, &spkBtn, &magBtn,
+            &brightSlider, &dropBtn, &repairBtn, &waterBtn, &riceBtn, &chargeBtn, &closeBtn })
             addAndMakeVisible(*c);
 
         syncLabels();
@@ -574,9 +629,21 @@ public:
 
     void syncLabels()
     {
-        static const char* barNames[5] = { "SOS (4-Bit)", "1 Bar (6-Bit)", "3G (9-Bit)", "4G (12-Bit)", "5G (Clean)" };
-        static const char* spkNames[6] = { "AirPlay: Studio", "CarPlay: Civic 06", "Club Bathroom", "Gas Station", "AirPods", "Phone on Bed" };
-        static const char* magNames[4] = { "MagSafe: None", "MagSafe: Tube", "MagSafe: OtterBox", "MagSafe: Vintage" };
+        static const char* focusNames[5] = { "Focus: All Apps", "Focus: Vocal", "Focus: 808/Drums", "Focus: Mastering", "Focus: Brainrot" };
+        static const char* barNames[5]   = { "SOS (4-Bit)", "1 Bar (6-Bit)", "3G (9-Bit)", "4G (12-Bit)", "5G (Clean)" };
+        static const char* spkNames[6]   = { "AirPlay: Studio", "CarPlay: Civic 06", "Club Bathroom", "Gas Station", "AirPods", "Phone on Bed" };
+        static const char* magNames[4]   = { "MagSafe: None", "MagSafe: Tube", "MagSafe: OtterBox", "MagSafe: Vintage" };
+
+        const int fm = juce::jlimit(0, 4, st.focusMode.load());
+        focusBtn.setButtonText(focusNames[fm]);
+        focusBtn.setColour(juce::TextButton::buttonColourId, fm > 0 ? juce::Colour(0xff7c3aed) : juce::Colour(0xff1e293b));
+
+        const bool ag = st.autoGainOn.load();
+        autoGainBtn.setButtonText(ag ? "Auto-Gain: ON" : "Auto-Gain: OFF");
+        autoGainBtn.setColour(juce::TextButton::buttonColourId, ag ? juce::Colour(0xff16a34a) : juce::Colour(0xff1e293b));
+
+        mixSlider.setValue(st.parallelMix.load(), juce::dontSendNotification);
+        brightSlider.setValue(st.brightness.load(), juce::dontSendNotification);
 
         cellBtn.setButtonText(barNames[juce::jlimit(0, 4, st.cellBars.load())]);
         dndBtn.setButtonText(st.dndMode.load() ? "DND: ON (LPF)" : "DND: OFF");
@@ -593,43 +660,45 @@ public:
     void resized() override
     {
         const int p = 14, hw = (getWidth() - p * 2 - 8) / 2;
-        cellBtn.setBounds(p, 42, hw, 38);        dndBtn.setBounds(p + hw + 8, 42, hw, 38);
-        spkBtn.setBounds(p, 88, hw, 38);         rotBtn.setBounds(p + hw + 8, 88, hw, 38);
-        magBtn.setBounds(p, 134, getWidth() - p * 2, 34);
-        brightSlider.setBounds(p, 194, getWidth() - p * 2, 26);
+        focusBtn.setBounds(p, 38, hw, 34);       autoGainBtn.setBounds(p + hw + 8, 38, hw, 34);
+        mixSlider.setBounds(p, 92, getWidth() - p * 2, 24);
+        cellBtn.setBounds(p, 124, hw, 32);       dndBtn.setBounds(p + hw + 8, 124, hw, 32);
+        spkBtn.setBounds(p, 162, hw, 32);        rotBtn.setBounds(p + hw + 8, 162, hw, 32);
+        magBtn.setBounds(p, 200, getWidth() - p * 2, 30);
+        brightSlider.setBounds(p, 250, getWidth() - p * 2, 24);
 
-        dropBtn.setBounds(p, 246, hw, 34);       repairBtn.setBounds(p + hw + 8, 246, hw, 34);
-        waterBtn.setBounds(p, 288, hw, 34);      riceBtn.setBounds(p + hw + 8, 288, hw, 34);
-        chargeBtn.setBounds(p, 330, getWidth() - p * 2, 34);
-        closeBtn.setBounds(p, getHeight() - 44, getWidth() - p * 2, 32);
+        dropBtn.setBounds(p, 296, hw, 30);       repairBtn.setBounds(p + hw + 8, 296, hw, 30);
+        waterBtn.setBounds(p, 332, hw, 30);      riceBtn.setBounds(p + hw + 8, 332, hw, 30);
+        chargeBtn.setBounds(p, 368, getWidth() - p * 2, 30);
+        closeBtn.setBounds(p, getHeight() - 40, getWidth() - p * 2, 30);
     }
 
     void paint(juce::Graphics& g) override
     {
-        auto b = getLocalBounds().toFloat();
-        g.setColour(juce::Colour(0xf00a0e18));
-        g.fillRoundedRectangle(b, 22.0f);
-        g.setColour(juce::Colours::white.withAlpha(0.18f));
-        g.drawRoundedRectangle(b, 22.0f, 1.2f);
+        OS14Glass::fillGlassPanel(g, getLocalBounds().toFloat(), 24.0f, juce::Colour(0xff0b1220), 0.90f);
 
         g.setColour(juce::Colours::white);
         g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
-        g.drawText("CONTROL CENTER", 14, 10, getWidth() - 28, 24, juce::Justification::centred);
-        g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
+        g.drawText("CONTROL CENTER", 14, 10, getWidth() - 28, 22, juce::Justification::centred);
+        g.setFont(juce::FontOptions(10.5f, juce::Font::bold));
+        g.setColour(juce::Colour(0xff38bdf8));
+        g.drawText("GLOBAL PARALLEL MIX (DRY/WET): " + juce::String(static_cast<int>(std::round(st.parallelMix.load() * 100.0f))) + "%",
+                   14, 76, getWidth() - 28, 14, juce::Justification::left);
         g.setColour(juce::Colours::white.withAlpha(0.7f));
-        g.drawText("BRIGHTNESS (AIR & SHIMMER)", 14, 176, getWidth() - 28, 16, juce::Justification::left);
-        g.drawText("DURABILITY PHYSICS  (Battery: " + juce::String(static_cast<int>(st.batteryPct.load())) + "%)", 14, 226, getWidth() - 28, 16, juce::Justification::left);
+        g.drawText("BRIGHTNESS (AIR & SHIMMER)", 14, 234, getWidth() - 28, 14, juce::Justification::left);
+        g.drawText("DURABILITY PHYSICS  (Battery: " + juce::String(static_cast<int>(st.batteryPct.load())) + "%)", 14, 278, getWidth() - 28, 14, juce::Justification::left);
     }
 
 private:
     OS14State& st;
     std::function<void()> onClose;
-    juce::TextButton cellBtn, dndBtn, rotBtn, spkBtn, magBtn, dropBtn, repairBtn, waterBtn, riceBtn, chargeBtn, closeBtn;
-    juce::Slider brightSlider;
+    std::function<void(int)> onFocusMode;
+    juce::TextButton focusBtn, autoGainBtn, cellBtn, dndBtn, rotBtn, spkBtn, magBtn, dropBtn, repairBtn, waterBtn, riceBtn, chargeBtn, closeBtn;
+    juce::Slider mixSlider, brightSlider;
 };
 
 // ==============================================================================
-// "Hey Porki" Macro Command Bar
+// "Hey Porki" Macro Command Bar (Liquid Glass)
 // ==============================================================================
 class OS14HeyPorkiBar : public juce::Component
 {
@@ -637,8 +706,8 @@ public:
     OS14HeyPorkiBar(std::function<juce::String(const juce::String&)> onRunCb, std::function<void()> onCloseCb)
         : onRun(std::move(onRunCb)), onClose(std::move(onCloseCb))
     {
-        input.setTextToShowWhenEmpty("Try: underwater, destroy 808, radio, wide, car, rain, clean", juce::Colours::white.withAlpha(0.45f));
-        input.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xff111827));
+        input.setTextToShowWhenEmpty("Try: underwater, destroy 808, amex, ebt, radio, wide, car, rain, clean", juce::Colours::white.withAlpha(0.45f));
+        input.setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xaa111827));
         input.setColour(juce::TextEditor::textColourId, juce::Colours::white);
         input.onReturnKey = [this] { runNow(); };
         addAndMakeVisible(input);
@@ -669,11 +738,7 @@ public:
 
     void paint(juce::Graphics& g) override
     {
-        auto b = getLocalBounds().toFloat();
-        g.setGradientFill(juce::ColourGradient(juce::Colour(0xf21e1b4b), b.getTopLeft(), juce::Colour(0xf2090d16), b.getBottomRight(), false));
-        g.fillRoundedRectangle(b, 18.0f);
-        g.setColour(juce::Colour(0xffc084fc));
-        g.drawRoundedRectangle(b, 18.0f, 1.5f);
+        OS14Glass::fillGlassPanel(g, getLocalBounds().toFloat(), 20.0f, juce::Colour(0xff1e1b4b), 0.90f);
         g.setColour(juce::Colours::white);
         g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
         g.drawText("HEY PORKI — MACRO ASSISTANT", 12, 10, getWidth() - 24, 22, juce::Justification::centred);
@@ -735,10 +800,7 @@ namespace OS14Overlays
         if (st.bannerTimer <= 0.0f) return;
         const float a = juce::jlimit(0.0f, 1.0f, st.bannerTimer * 1.5f);
         auto card = juce::Rectangle<float>(phone.getX() + 18.0f, phone.getY() + 46.0f, phone.getWidth() - 36.0f, 58.0f);
-        g.setColour(juce::Colour(0xee111827).withAlpha(a));
-        g.fillRoundedRectangle(card, 16.0f);
-        g.setColour(juce::Colour(0xff38bdf8).withAlpha(0.7f * a));
-        g.drawRoundedRectangle(card, 16.0f, 1.2f);
+        OS14Glass::fillGlassPanel(g, card, 18.0f, juce::Colour(0xff0f172a), 0.90f * a);
         g.setColour(juce::Colour(0xff38bdf8).withAlpha(a));
         g.setFont(juce::FontOptions(9.5f, juce::Font::bold));
         g.drawText(st.bannerApp, static_cast<int>(card.getX() + 12), static_cast<int>(card.getY() + 6), 200, 12, juce::Justification::left);

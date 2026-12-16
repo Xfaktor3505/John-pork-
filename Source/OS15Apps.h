@@ -82,7 +82,7 @@ public:
         g.drawText("VOICE MEMOS — RESAMPLER", 14, 10, getWidth() - 28, 22, juce::Justification::centred);
 
         auto waveBox = juce::Rectangle<float>(14.0f, 44.0f, getWidth() - 28.0f, 158.0f);
-        g.setColour(juce::Colour(0xff141824)); g.fillRoundedRectangle(waveBox, 14.0f);
+        OS14Glass::fillGlassPanel(g, waveBox, 14.0f, juce::Colour(0xff0f172a), 0.82f);
 
         std::array<float, 48> preview {};
         dsp.copyPreviewWave(preview.data(), 48);
@@ -479,8 +479,7 @@ public:
     void paint(juce::Graphics& g) override
     {
         auto b = getLocalBounds().toFloat();
-        g.setColour(juce::Colour(0xf2070a12)); g.fillRoundedRectangle(b, 22.0f);
-        g.setColour(juce::Colour(0xffa855f7).withAlpha(0.6f)); g.drawRoundedRectangle(b, 22.0f, 1.5f);
+        OS14Glass::fillGlassPanel(g, b, 22.0f, juce::Colour(0xff0b1220), 0.92f);
         g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(14.0f, juce::Font::bold));
         g.drawText("APP SWITCHER  (" + juce::String(activeNames.size()) + " RUNNING)", 14, 12, getWidth() - 28, 22, juce::Justification::centred);
 
@@ -494,7 +493,7 @@ public:
             for (int i = 0; i < std::min(6, static_cast<int>(activeNames.size())); ++i)
             {
                 auto card = juce::Rectangle<float>(16.0f, 92.0f + i * 48.0f, getWidth() - 32.0f, 42.0f);
-                g.setColour(juce::Colour(0xff141824)); g.fillRoundedRectangle(card, 12.0f);
+                OS14Glass::fillGlassPanel(g, card, 12.0f, juce::Colour(0xff141c2c), 0.82f);
                 g.setColour(juce::Colour(0xff22c55e)); g.fillEllipse(card.getX() + 10.0f, card.getCentreY() - 4.0f, 8.0f, 8.0f);
                 g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
                 g.drawText(activeNames[static_cast<size_t>(i)], 40, static_cast<int>(card.getY() + 11), 160, 20, juce::Justification::left);

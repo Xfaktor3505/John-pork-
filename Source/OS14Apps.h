@@ -182,12 +182,45 @@ public:
         g.drawText(temps[m], 14, 24, getWidth() - 28, 36, juce::Justification::centred);
         g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
         g.drawText("WEATHER VIBE ENGINE", 14, 68, getWidth() - 28, 20, juce::Justification::centred);
+
+        // Live Weather Particles (Rain / Blizzard / Storm)
+        if (m == 1 || m == 4) // Rain / Thunderstorm streaks
+        {
+            g.setColour(juce::Colour(0xffbae6fd).withAlpha(0.45f));
+            for (int i = 0; i < 18; ++i)
+            {
+                const float rx = std::fmod(i * 37.0f + animPhase * 12.0f, static_cast<float>(getWidth()));
+                const float ry = std::fmod(i * 53.0f + animPhase * 85.0f, static_cast<float>(getHeight()));
+                g.drawLine(rx, ry, rx - 3.0f, ry + 14.0f, 1.4f);
+            }
+            if (m == 4 && std::fmod(animPhase, 4.0f) < 0.14f)
+            {
+                g.setColour(juce::Colours::white.withAlpha(0.24f));
+                g.fillAll();
+            }
+        }
+        else if (m == 2) // Blizzard snowflakes
+        {
+            g.setColour(juce::Colours::white.withAlpha(0.65f));
+            for (int i = 0; i < 20; ++i)
+            {
+                const float sx = std::fmod(i * 41.0f + std::sin(animPhase + i) * 18.0f + 400.0f, static_cast<float>(getWidth()));
+                const float sy = std::fmod(i * 47.0f + animPhase * 32.0f, static_cast<float>(getHeight()));
+                g.fillEllipse(sx, sy, 3.8f, 3.8f);
+            }
+        }
+    }
+
+    void tick()
+    {
+        if (st.weatherMode.load() > 0) { animPhase += 0.08f; repaint(); }
     }
 
 private:
     OS14State& st;
     juce::TextButton btns[5];
     juce::Slider mixSlider;
+    float animPhase = 0.0f;
 };
 
 // ==============================================================================
@@ -330,7 +363,7 @@ public:
         for (int i = 0; i < 5; ++i)
         {
             auto card = juce::Rectangle<float>(12.0f, 44.0f + i * 74.0f, getWidth() - 24.0f, 62.0f);
-            g.setColour(juce::Colour(0xff141824)); g.fillRoundedRectangle(card, 12.0f);
+            OS14Glass::fillGlassPanel(g, card, 12.0f, juce::Colour(0xff141c2c), 0.80f);
             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
             g.drawText(names[i], 22, static_cast<int>(card.getY() + 10), getWidth() - 110, 18, juce::Justification::left);
             g.setColour(juce::Colour(0xff38bdf8)); g.setFont(juce::FontOptions(10.5f));

@@ -17,7 +17,7 @@ public:
         Sat, Bit, Delay, Candy, TagPad, Presets, Settings, Flappy, Snake,
         CarPlay, Maps, Weather, Camera, IMessage, AppStore, StandBy,
         Calculator, Clock, Notes, ScreenTime,
-        VoiceMemos, FindMy, Porkzam, FaceID, AirDrop, Wallet
+        VoiceMemos, FindMy, Porkzam, FaceID, AirDrop, Wallet, Stocks, PawHouse
     };
 
     TrapIconButton(const juce::String& label, Kind iconKind)
@@ -66,9 +66,11 @@ public:
         if (down) box = box.reduced(2.2f);
         const float r = retroSkin ? 13.0f : 15.0f;
 
-        // Soft iOS drop shadow
-        g.setColour(juce::Colours::black.withAlpha(0.45f));
-        g.fillRoundedRectangle(box.translated(0.0f, 4.0f), r);
+        // Multi-layered iOS studio drop shadow + ambient colored lift
+        g.setColour(juce::Colours::black.withAlpha(0.28f));
+        g.fillRoundedRectangle(box.expanded(1.2f).translated(0.0f, 5.5f), r + 1.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.48f));
+        g.fillRoundedRectangle(box.translated(0.0f, 3.0f), r);
 
         if (jigglePicked)
         {
@@ -88,7 +90,7 @@ public:
             g.reduceClipRegion(clip);
             drawIconArt(g, box);
 
-            // Glass highlight (stronger curved gloss in iOS 6 Jailbreak Retro Skin)
+            // Liquid Glass specular refraction (or iOS 6 curved gloss in Jailbreak mode)
             if (retroSkin)
             {
                 g.setGradientFill(juce::ColourGradient(juce::Colours::white.withAlpha(0.45f), box.getX(), box.getY(),
@@ -97,9 +99,17 @@ public:
             }
             else
             {
-                g.setGradientFill(juce::ColourGradient(juce::Colours::white.withAlpha(0.16f), box.getX(), box.getY(),
-                                                       juce::Colours::transparentBlack, box.getX(), box.getY() + box.getHeight() * 0.42f, false));
-                g.fillRect(box.withHeight(box.getHeight() * 0.42f));
+                // Top curved Liquid Glass dome reflection
+                g.setGradientFill(juce::ColourGradient(juce::Colours::white.withAlpha(0.36f), box.getX(), box.getY(),
+                                                       juce::Colours::white.withAlpha(0.02f), box.getX(), box.getCentreY(), false));
+                g.fillEllipse(box.getX() - 12.0f, box.getY() - 16.0f, box.getWidth() + 24.0f, box.getHeight() * 0.66f);
+                // Bottom caustic glass bounce light
+                g.setGradientFill(juce::ColourGradient(juce::Colours::transparentBlack, box.getX(), box.getBottom() - 16.0f,
+                                                       juce::Colours::white.withAlpha(0.20f), box.getX(), box.getBottom(), false));
+                g.fillRect(box.withTop(box.getBottom() - 16.0f));
+                // Inner glass bevel ring
+                g.setColour(juce::Colours::white.withAlpha(0.16f));
+                g.drawRoundedRectangle(box.reduced(1.5f), r - 1.5f, 1.0f);
             }
 
             if (hover)
@@ -110,8 +120,8 @@ public:
             g.restoreState();
         }
 
-        g.setColour(juce::Colours::white.withAlpha(0.24f));
-        g.drawRoundedRectangle(box, r, 1.0f);
+        g.setGradientFill(juce::ColourGradient(juce::Colours::white.withAlpha(0.62f), box.getTopLeft(), juce::Colours::white.withAlpha(0.16f), box.getBottomRight(), false));
+        g.drawRoundedRectangle(box, r, 1.35f);
 
         // Jiggle Mode '-' offload badge + DSP Chain Order #
         if (jiggleMode && chainIndex > 0)
@@ -222,18 +232,24 @@ private:
                 g.setColour(juce::Colour(0xff4285f4)); g.fillEllipse(cx - 8.5f, cy - 8.5f, 17.0f, 17.0f);
                 break;
             }
-            case Subway: // Subway Surfers tracks + 3D S + coin
+            case Subway: // Pure vector subway train + tracks + gold coin (zero letters)
             {
                 g.setGradientFill(juce::ColourGradient(juce::Colour(0xff0284c7), b.getTopLeft(), juce::Colour(0xff0f172a), b.getBottomRight(), false));
                 g.fillRect(b);
-                g.setColour(juce::Colours::white.withAlpha(0.28f));
-                g.drawLine(cx - 6.0f, b.getY() + 14.0f, b.getX() + 7.0f, b.getBottom(), 2.2f);
-                g.drawLine(cx + 6.0f, b.getY() + 14.0f, b.getRight() - 7.0f, b.getBottom(), 2.2f);
-                g.setFont(juce::FontOptions(34.0f, juce::Font::bold));
-                g.setColour(juce::Colour(0xffea580c)); g.drawText("S", b.translated(2.0f, 2.0f).toNearestInt(), juce::Justification::centred);
-                g.setColour(juce::Colour(0xfffacc15)); g.drawText("S", b.toNearestInt(), juce::Justification::centred);
-                g.fillEllipse(b.getRight() - 16.0f, b.getY() + 7.0f, 10.0f, 10.0f);
-                g.setColour(juce::Colour(0xffb45309)); g.drawEllipse(b.getRight() - 16.0f, b.getY() + 7.0f, 10.0f, 10.0f, 1.3f);
+                g.setColour(juce::Colours::white.withAlpha(0.32f));
+                g.drawLine(cx - 6.0f, cy + 8.0f, b.getX() + 6.0f, b.getBottom(), 2.4f);
+                g.drawLine(cx + 6.0f, cy + 8.0f, b.getRight() - 6.0f, b.getBottom(), 2.4f);
+                // Express train front
+                g.setColour(juce::Colour(0xfffacc15));
+                g.fillRoundedRectangle(cx - 14.0f, cy - 15.0f, 28.0f, 26.0f, 6.0f);
+                g.setColour(juce::Colour(0xff0f172a));
+                g.fillRoundedRectangle(cx - 10.0f, cy - 11.0f, 20.0f, 11.0f, 3.0f);
+                g.setColour(juce::Colours::white);
+                g.fillEllipse(cx - 10.0f, cy + 3.0f, 5.0f, 5.0f);
+                g.fillEllipse(cx + 5.0f,  cy + 3.0f, 5.0f, 5.0f);
+                // Floating gold coin
+                g.setColour(juce::Colour(0xfff59e0b));
+                g.fillEllipse(b.getRight() - 16.0f, b.getY() + 6.0f, 10.0f, 10.0f);
                 break;
             }
             case RVox: // Waves R-Vox 3 faders + teal header
@@ -265,14 +281,19 @@ private:
                 }
                 break;
             }
-            case Half: // Cableguys HalfTime cyan 1/2 dial
+            case Half: // Pure vector split-circle half-speed dial (zero letters)
             {
                 g.setGradientFill(juce::ColourGradient(juce::Colour(0xff134e4a), b.getTopLeft(), juce::Colour(0xff090d16), b.getBottomRight(), false));
                 g.fillRect(b);
-                juce::Path arc; arc.addCentredArc(cx, cy, 20.0f, 20.0f, 0.0f, 0.4f, 5.4f, true);
-                g.setColour(juce::Colour(0xff22d3ee)); g.strokePath(arc, juce::PathStrokeType(3.2f));
-                g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(17.0f, juce::Font::bold));
-                g.drawText("1/2", b.toNearestInt(), juce::Justification::centred);
+                juce::Path halfPie;
+                halfPie.addPieSegment(cx - 17.0f, cy - 17.0f, 34.0f, 34.0f, juce::MathConstants<float>::pi, juce::MathConstants<float>::twoPi, 0.0f);
+                g.setColour(juce::Colour(0xff22d3ee)); g.fillPath(halfPie);
+                g.setColour(juce::Colours::white.withAlpha(0.85f));
+                g.drawEllipse(cx - 17.0f, cy - 17.0f, 34.0f, 34.0f, 2.5f);
+                // Downward slow-down chevron
+                juce::Path arr;
+                arr.startNewSubPath(cx + 3.0f, cy - 4.0f); arr.lineTo(cx + 8.5f, cy + 4.0f); arr.lineTo(cx + 14.0f, cy - 4.0f);
+                g.setColour(juce::Colours::white); g.strokePath(arr, juce::PathStrokeType(2.4f));
                 break;
             }
             case Super: // Valhalla Supermassive cosmic rings
@@ -561,32 +582,45 @@ private:
                 g.drawLine(cx - 17.0f, cy + 6.0f,  cx + 17.0f, cy + 6.0f,  4.4f);
                 break;
             }
-            case StandBy: // Apple StandBy OLED red desk clock
+            case StandBy: // Pure vector OLED red dock clock + level meter (zero letters)
             {
                 g.fillAll(juce::Colour(0xff050507));
-                g.setColour(juce::Colour(0xffef4444).withAlpha(0.25f));
-                g.drawRoundedRectangle(b.reduced(5.0f), 9.0f, 1.8f);
+                g.setColour(juce::Colour(0xffef4444).withAlpha(0.30f));
+                g.drawRoundedRectangle(b.reduced(5.0f), 9.0f, 1.6f);
+                // Minimalist glowing red analog dial on left + 3 level bars on right
                 g.setColour(juce::Colour(0xffef4444));
-                g.setFont(juce::FontOptions(17.0f, juce::Font::bold));
-                g.drawText("09:41", b.withTrimmedBottom(12.0f).toNearestInt(), juce::Justification::centred);
-                g.fillRoundedRectangle(cx - 14.0f, cy + 11.0f, 28.0f, 4.0f, 2.0f);
+                g.drawEllipse(cx - 19.0f, cy - 11.0f, 22.0f, 22.0f, 2.2f);
+                g.drawLine(cx - 8.0f, cy, cx - 8.0f, cy - 7.0f, 2.0f);
+                g.drawLine(cx - 8.0f, cy, cx - 2.0f, cy + 3.0f, 2.0f);
+                g.fillRoundedRectangle(cx + 7.0f,  cy - 9.0f,  12.0f, 4.0f, 2.0f);
+                g.fillRoundedRectangle(cx + 7.0f,  cy - 2.0f,  9.0f,  4.0f, 2.0f);
+                g.fillRoundedRectangle(cx + 7.0f,  cy + 5.0f,  14.0f, 4.0f, 2.0f);
                 break;
             }
-            case Calculator: // iOS Calculator 2x2 operator tiles
+            case Calculator: // Pure vector 2x2 geometric operator tiles (zero text)
             {
                 g.fillAll(juce::Colour(0xff18181b));
                 const float cell = (w - 20.0f) * 0.5f;
                 const float x0 = b.getX() + 7.5f, y0 = b.getY() + 7.5f;
-                auto tile = [&](float tx, float ty, juce::Colour bg, const juce::String& sym)
-                {
-                    g.setColour(bg); g.fillRoundedRectangle(tx, ty, cell, cell, 5.0f);
-                    g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(15.0f, juce::Font::bold));
-                    g.drawText(sym, static_cast<int>(tx), static_cast<int>(ty), static_cast<int>(cell), static_cast<int>(cell), juce::Justification::centred);
-                };
-                tile(x0, y0, juce::Colour(0xff3f3f46), "+");
-                tile(x0 + cell + 5.0f, y0, juce::Colour(0xff3f3f46), "-");
-                tile(x0, y0 + cell + 5.0f, juce::Colour(0xff3f3f46), "x");
-                tile(x0 + cell + 5.0f, y0 + cell + 5.0f, juce::Colour(0xfff97316), "=");
+                auto drawBg = [&](float tx, float ty, juce::Colour bg) { g.setColour(bg); g.fillRoundedRectangle(tx, ty, cell, cell, 5.0f); };
+                drawBg(x0, y0, juce::Colour(0xff3f3f46));
+                drawBg(x0 + cell + 5.0f, y0, juce::Colour(0xff3f3f46));
+                drawBg(x0, y0 + cell + 5.0f, juce::Colour(0xff3f3f46));
+                drawBg(x0 + cell + 5.0f, y0 + cell + 5.0f, juce::Colour(0xfff97316));
+                g.setColour(juce::Colours::white);
+                const float c1x = x0 + cell * 0.5f, c1y = y0 + cell * 0.5f;
+                const float c2x = x0 + cell * 1.5f + 5.0f, c2y = y0 + cell * 1.5f + 5.0f;
+                // Plus
+                g.drawLine(c1x - 4.5f, c1y, c1x + 4.5f, c1y, 2.2f);
+                g.drawLine(c1x, c1y - 4.5f, c1x, c1y + 4.5f, 2.2f);
+                // Minus
+                g.drawLine(c2x - 4.5f, c1y, c2x + 4.5f, c1y, 2.2f);
+                // Multiply
+                g.drawLine(c1x - 3.8f, c2y - 3.8f, c1x + 3.8f, c2y + 3.8f, 2.2f);
+                g.drawLine(c1x + 3.8f, c2y - 3.8f, c1x - 3.8f, c2y + 3.8f, 2.2f);
+                // Equals
+                g.drawLine(c2x - 4.5f, c2y - 2.3f, c2x + 4.5f, c2y - 2.3f, 2.2f);
+                g.drawLine(c2x - 4.5f, c2y + 2.3f, c2x + 4.5f, c2y + 2.3f, 2.2f);
                 break;
             }
             case Clock: // iOS Analog Clock face
@@ -706,6 +740,71 @@ private:
                 g.setColour(juce::Colour(0xfff97316)); g.fillRoundedRectangle(b.getX() + 8.0f, b.getY() + 28.0f, w - 16.0f, 16.0f, 4.0f);
                 g.setColour(juce::Colour(0xff27272a)); g.fillRoundedRectangle(b.getX() + 6.0f, cy + 4.0f, w - 12.0f, h * 0.44f, 6.0f);
                 g.setColour(juce::Colour(0xff18181b)); g.fillEllipse(cx - 8.0f, cy + 1.0f, 16.0f, 10.0f);
+                break;
+            }
+            case Stocks: // Pure vector glowing candlestick chart + trend line (zero letters)
+            {
+                g.setGradientFill(juce::ColourGradient(juce::Colour(0xff111827), b.getTopLeft(), juce::Colour(0xff020617), b.getBottomRight(), false));
+                g.fillRect(b);
+                // Grid lines
+                g.setColour(juce::Colours::white.withAlpha(0.10f));
+                g.drawHorizontalLine(static_cast<int>(cy), b.getX() + 6.0f, b.getRight() - 6.0f);
+                // 4 candlesticks (green/red)
+                const float xs[4]  = { cx - 15.0f, cx - 5.0f, cx + 5.0f, cx + 15.0f };
+                const float ys[4]  = { cy + 2.0f,  cy - 4.0f, cy + 1.0f, cy - 13.0f };
+                const float hs[4]  = { 14.0f,      12.0f,     10.0f,     18.0f };
+                const bool  up[4]  = { true,       false,     true,      true };
+                for (int i = 0; i < 4; ++i)
+                {
+                    const auto col = up[i] ? juce::Colour(0xff22c55e) : juce::Colour(0xffef4444);
+                    g.setColour(col);
+                    g.drawVerticalLine(static_cast<int>(xs[i]), ys[i] - 4.0f, ys[i] + hs[i] + 4.0f);
+                    g.fillRoundedRectangle(xs[i] - 3.0f, ys[i], 6.0f, hs[i], 1.5f);
+                }
+                // Cyan trend overlay
+                juce::Path tr;
+                tr.startNewSubPath(b.getX() + 6.0f, cy + 14.0f);
+                tr.lineTo(cx - 5.0f, cy + 2.0f);
+                tr.lineTo(cx + 4.0f, cy + 6.0f);
+                tr.lineTo(b.getRight() - 6.0f, cy - 15.0f);
+                g.setColour(juce::Colour(0xff38bdf8));
+                g.strokePath(tr, juce::PathStrokeType(2.2f));
+                break;
+            }
+            case PawHouse: // Pure vector 3D Shiba/Paw icon on warm coral-amber glass (zero letters)
+            {
+                g.setGradientFill(juce::ColourGradient(juce::Colour(0xfffb923c), b.getTopLeft(), juce::Colour(0xffdb2777), b.getBottomRight(), false));
+                g.fillRect(b);
+                // Soft internal shadow under paw
+                g.setColour(juce::Colours::black.withAlpha(0.24f));
+                g.fillEllipse(cx - 13.0f, cy + 0.5f, 26.0f, 19.0f);
+                // Crisp white main paw pad
+                g.setColour(juce::Colours::white);
+                g.fillEllipse(cx - 13.0f, cy - 1.5f, 26.0f, 19.0f);
+                // 4 adorable toe beans arranged in an arc
+                const float toes[4][2] = {
+                    { cx - 15.5f, cy - 6.5f },
+                    { cx - 6.0f,  cy - 14.5f },
+                    { cx + 6.0f,  cy - 14.5f },
+                    { cx + 15.5f, cy - 6.5f }
+                };
+                for (int i = 0; i < 4; ++i)
+                {
+                    g.setColour(juce::Colours::black.withAlpha(0.18f));
+                    g.fillEllipse(toes[i][0] - 4.4f, toes[i][1] - 4.0f, 8.8f, 10.6f);
+                    g.setColour(juce::Colours::white);
+                    g.fillEllipse(toes[i][0] - 4.4f, toes[i][1] - 5.2f, 8.8f, 10.4f);
+                }
+                // Little pink heart inside the center pad
+                g.setColour(juce::Colour(0xfff43f5e));
+                g.fillEllipse(cx - 4.5f, cy + 3.0f, 5.0f, 5.0f);
+                g.fillEllipse(cx - 0.5f, cy + 3.0f, 5.0f, 5.0f);
+                juce::Path htri;
+                htri.startNewSubPath(cx - 4.2f, cy + 6.2f);
+                htri.lineTo(cx + 4.2f, cy + 6.2f);
+                htri.lineTo(cx, cy + 11.2f);
+                htri.closeSubPath();
+                g.fillPath(htri);
                 break;
             }
         }
