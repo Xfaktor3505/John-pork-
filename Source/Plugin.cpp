@@ -30,6 +30,7 @@
 #include "OS18DogApp.h"
 #include "OS18InstaUpgrade.h"
 #include "OS18GamesAndFx.h"
+#include "OS18BrowserApp.h"
 
 // ==============================================================================
 // Audio Processor (PhoneVerb OS 18.0 — Titanium Pro, Porq-Q 4 Pro, PawHouse 40 Breeds, InstaMix Pro)
@@ -1007,7 +1008,12 @@ public:
                  [this] { return proc.getSampleRateSafe(); }, [this] { setScreen(Home); }),
           googolApp([this] { proc.phoneSfx.trigger(PhoneSfxSynth::FlappyFlap); },
                     [this] { proc.phoneSfx.trigger(PhoneSfxSynth::FlappyScore); },
-                    [this] { proc.phoneSfx.trigger(PhoneSfxSynth::FlappyCrash); }),
+                    [this] { proc.phoneSfx.trigger(PhoneSfxSynth::FlappyCrash); },
+                    [this](bool wantWide)
+                    {
+                        (void)wantWide;
+                        setScreen(AppGoogol);
+                    }),
           subwayApp(p.videoReelPlayer, [this] { return std::max(proc.peakL.load(), proc.peakR.load()); }),
           rvoxApp(p.apvts, [this] { return proc.rvoxGRDb.load(); }, [this] { return std::make_pair(proc.peakL.load(), proc.peakR.load()); }),
           ozoneApp(p.apvts, [this](float* l, float* r) { proc.copyLatestScope(l, r); }),
@@ -1296,14 +1302,15 @@ public:
     ~PhoneVerbAudioProcessorEditor() override
     {
         proc.analyzerNeeded.store(false, std::memory_order_relaxed);
-        instaHub.setAppActive(false); subwayApp.setAppActive(false);
+        instaHub.setAppActive(false); subwayApp.setAppActive(false); googolApp.setAppActive(false);
         setLookAndFeel(nullptr);
     }
 
     bool isLandscape() const
     {
         if (isLocked || screen == Booting || proc.os14State.rotationLock.load()) return false;
-        return screen == AppEQ || screen == AppCarPlay || screen == AppCandy || screen == AppStandBy;
+        return screen == AppEQ || screen == AppCarPlay || screen == AppCandy || screen == AppStandBy
+            || (screen == AppGoogol && googolApp.isLandscapeRequested());
     }
 
     void mouseDown(const juce::MouseEvent& e) override
@@ -1465,7 +1472,7 @@ public:
             homeBarBtn.setBounds(getWidth() / 2 - 75, getHeight() - 22, 150, 5);
             const auto landBounds = juce::Rectangle<int>(38, 22, getWidth() - 62, getHeight() - 50);
             trapQ4.setBounds(landBounds); carPlayApp.setBounds(landBounds);
-            candyCam.setBounds(landBounds); standByApp.setBounds(landBounds);
+            candyCam.setBounds(landBounds); standByApp.setBounds(landBounds); googolApp.setBounds(landBounds);
             return;
         }
 
@@ -1540,7 +1547,7 @@ private:
     static bool isStockApp(Screen s)
     {
         return s == CallIncoming || s == AppInsta || s == AppStore || s == AppSettings
-            || s == AppEQ || s == AppWallet || s == AppStocks || s == AppDogs || s == AppOTT || s == AppSat;
+            || s == AppEQ || s == AppGoogol || s == AppWallet || s == AppStocks || s == AppDogs || s == AppOTT || s == AppSat;
     }
 
     bool isAppInstalled(Screen s) const
@@ -1623,7 +1630,7 @@ private:
             { AppSubway,     "SubwaySurf",  "1-Hour Brainrot Runner",            3, false },
             { AppFlappy,     "FlappyPork",  "Classic Flappy Arcade",             3, false },
             { AppSnake,      "PorkSnake",   "Classic Neon Snake Arcade",         3, false },
-            { AppGoogol,     "Googol",      "Offline Chrome Dino Runner",        3, false }
+            { AppGoogol,     "Googol",      "Live Google, YouTube & Video Web",  1, true  }
         };
     }
 
@@ -1654,7 +1661,7 @@ private:
 
     void triggerReboot()
     {
-        proc.resetAllSoundsAndFx(); instaReels.resetUiAfterReboot();
+        proc.resetAllSoundsAndFx(); instaReels.resetUiAfterReboot(); googolApp.stopAndReset();
         ringBtn.setButtonText("Ring: OFF"); dialedNumber.clear(); cheatStatus.clear();
         jiggleMode = false; jiggleSelectedSlot = -1;
         homePage = 0; homeScrollX = 0.0f; isLocked = false; isRebooting = true; bootProgress = 0.0f;
@@ -1923,7 +1930,7 @@ private:
 
     void setScreen(Screen s)
     {
-        const bool wasLand = isLandscape();
+        const bool wasLand = (getWidth() > getHeight());
         screen = s;
         proc.analyzerNeeded.store(s == AppFindMy || s == AppPorkzam || s == AppFaceID, std::memory_order_relaxed);
         if (s == AppAirDrop) airDropApp.refreshPeers();
@@ -1967,7 +1974,7 @@ private:
         const bool isSplit = show(screen == SplitBrainrot);
         instaHub.setVisible(show(screen == AppInsta)); instaHub.setAppActive(show(screen == AppInsta));
         subwayApp.setVisible(show(screen == AppSubway) || isSplit); subwayApp.setAppActive(show(screen == AppSubway) || isSplit);
-        trapQ4.setVisible(show(screen == AppEQ)); googolApp.setVisible(show(screen == AppGoogol));
+        trapQ4.setVisible(show(screen == AppEQ)); googolApp.setVisible(show(screen == AppGoogol)); googolApp.setAppActive(show(screen == AppGoogol));
         rvoxApp.setVisible(show(screen == AppRVox)); ozoneApp.setVisible(show(screen == AppOzone));
         halfApp.setVisible(show(screen == AppHalf)); superApp.setVisible(show(screen == AppSuper));
         ottApp.setVisible(show(screen == AppOTT) || isSplit); rc20App.setVisible(show(screen == AppRC20));
@@ -2056,7 +2063,7 @@ private:
     std::array<TrapIconButton*, OS15FxChainOrder::NumSlots> fxSlotIcons {};
     std::array<Screen, OS15FxChainOrder::NumSlots> fxSlotScreens {};
 
-    InstaMixReelsComponent instaReels; PorqQ4ProComponent trapQ4; GoogolDinoApp googolApp; SubwaySurfersApp subwayApp;
+    InstaMixReelsComponent instaReels; PorqQ4ProComponent trapQ4; OS18BrowserApp googolApp; SubwaySurfersApp subwayApp;
     RVoxReplicaApp rvoxApp; OzoneReplicaApp ozoneApp; HalfTimeReplicaApp halfApp; SupermassiveReplicaApp superApp;
     OTTReplicaApp ottApp; RC20ReplicaApp rc20App; GrossBeatReplicaApp grossApp; TagPadApp tagPadApp;
     ShaperGraphComponent shaperGraph; CandyCamComponent candyCam; OS18FlappyPro flappyGame; OS18SnakePro snakeGame;
