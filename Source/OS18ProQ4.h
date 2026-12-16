@@ -7,7 +7,7 @@
 #include <functional>
 
 // ==============================================================================
-// Porq-Q 4 Pro — Flagship FabFilter Pro-Q 4 Studio Replica (Zero-Lag Cached UI)
+// Porq-Q 4 Pro - Flagship FabFilter Pro-Q 4 Studio Replica (Zero-Lag Cached UI)
 // Exact Pro-Q 4 Dark Charcoal Aesthetic, Dual Pre/Post + Tilt FFT, Freeze,
 // Piano Keyboard Ruler, Exact Analytical Biquad Curves, Curve-Click Band Creation,
 // Mouse-Wheel Q Control, & Authentic Floating Bottom Band HUD Pill.
@@ -693,7 +693,7 @@ private:
         g.drawText("PORQ-Q 4  PRO", 12, 3, 180, 18, juce::Justification::left);
         g.setColour(juce::Colour(0xff94a3b8));
         g.setFont(juce::FontOptions(10.0f));
-        g.drawText("Double-click curve to add band  •  Scroll wheel = Q  •  Right-click node = Shape",
+        g.drawText("Double-click curve to add band  |  Scroll wheel = Q  |  Right-click node = Shape",
                    190, 4, W - 210, 16, juce::Justification::centredRight);
 
         const auto plot = plotRect();
@@ -725,7 +725,7 @@ private:
             if (!isZero && std::abs(d) < maxDbRange - 0.1f)
             {
                 g.setColour(juce::Colours::white.withAlpha(0.38f));
-                g.drawText((d > 0 ? "+" : "") + juce::String(d, stepDb < 2.0f ? 1 : 0),
+                g.drawText(juce::String(d > 0.0f ? "+" : "") + juce::String(d, stepDb < 2.0f ? 1 : 0),
                            static_cast<int>(plot.getRight() - 32), static_cast<int>(y - 6), 28, 12, juce::Justification::right);
             }
         }
@@ -813,7 +813,7 @@ private:
         const float gain = getBandGain(b), freq = getBandFreq(b), qv = getBandQ(b);
         const auto fStr = (freq >= 1000.0f) ? (juce::String(freq * 0.001f, 2) + "k") : (juce::String(static_cast<int>(freq)) + "Hz");
 
-        drawRingDial(r.getX() + 44.0f,  r.getCentreY() - 3.0f, (gain + 30.0f) / 60.0f, true,  "GAIN", (gain >= 0 ? "+" : "") + juce::String(gain, 1));
+        drawRingDial(r.getX() + 44.0f,  r.getCentreY() - 3.0f, (gain + 30.0f) / 60.0f, true,  "GAIN", juce::String(gain >= 0.0f ? "+" : "") + juce::String(gain, 1));
         drawRingDial(r.getX() + 106.0f, r.getCentreY() - 3.0f, std::log10(freq / 20.0f) / 3.0f, false, "FREQ", fStr);
         drawRingDial(r.getX() + 168.0f, r.getCentreY() - 3.0f, std::log10(qv / 0.1f) / std::log10(180.0f), false, "Q", juce::String(qv, 2));
 
@@ -913,7 +913,7 @@ private:
         chip(306.0f, 64.0f, "Freeze", analyzerFrozen, juce::Colour(0xff0891b2));
         chip(376.0f, 72.0f, "+/-" + juce::String(static_cast<int>(maxDbRange)) + " dB", false);
         chip(454.0f, 62.0f, "Piano", showPiano, juce::Colour(0xff7c3aed));
-        chip(W - 118.0f, 108.0f, "OUT: " + (outDb >= 0 ? "+" : "") + juce::String(outDb, 1) + " dB", std::abs(outDb) > 0.1f, juce::Colour(0xff0f766e));
+        chip(W - 118.0f, 108.0f, juce::String(outDb >= 0.0f ? "OUT: +" : "OUT: ") + juce::String(outDb, 1) + " dB", std::abs(outDb) > 0.1f, juce::Colour(0xff0f766e));
     }
 
     bool handleBottomBarClick(juce::Point<float> pos)
