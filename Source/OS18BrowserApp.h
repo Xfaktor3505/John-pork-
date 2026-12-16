@@ -43,7 +43,7 @@ public:
         reloadBtn.onClick = [this]
         {
            #if JUCE_WEB_BROWSER
-            if (webView) webView->reload();
+            if (webView) webView->refresh();
            #endif
         };
 
