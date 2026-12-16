@@ -17,11 +17,11 @@ public:
         Sat, Bit, Delay, Candy, TagPad, Presets, Settings, Flappy, Snake,
         CarPlay, Maps, Weather, Camera, IMessage, AppStore, StandBy,
         Calculator, Clock, Notes, ScreenTime,
-        VoiceMemos, FindMy, Porkzam, FaceID, AirDrop
+        VoiceMemos, FindMy, Porkzam, FaceID, AirDrop, Wallet
     };
 
     TrapIconButton(const juce::String& label, Kind iconKind)
-        : juce::Button(label), kind(iconKind) {}
+        : juce::Button(label), kind(iconKind) { setBufferedToImage(true); }
 
     bool isActiveDot  = false;
     bool retroSkin    = false;
@@ -695,6 +695,17 @@ private:
                     g.strokePath(ring, juce::PathStrokeType(2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
                 }
                 g.fillEllipse(cx - 3.5f, cy + 2.5f, 7.0f, 7.0f);
+                break;
+            }
+            case Wallet: // Authentic Apple Wallet stacked colorful cards
+            {
+                g.fillAll(juce::Colour(0xff18181b));
+                g.setColour(juce::Colour(0xff38bdf8)); g.fillRoundedRectangle(b.getX() + 8.0f, b.getY() + 10.0f, w - 16.0f, 16.0f, 4.0f);
+                g.setColour(juce::Colour(0xfffacc15)); g.fillRoundedRectangle(b.getX() + 8.0f, b.getY() + 16.0f, w - 16.0f, 16.0f, 4.0f);
+                g.setColour(juce::Colour(0xff4ade80)); g.fillRoundedRectangle(b.getX() + 8.0f, b.getY() + 22.0f, w - 16.0f, 16.0f, 4.0f);
+                g.setColour(juce::Colour(0xfff97316)); g.fillRoundedRectangle(b.getX() + 8.0f, b.getY() + 28.0f, w - 16.0f, 16.0f, 4.0f);
+                g.setColour(juce::Colour(0xff27272a)); g.fillRoundedRectangle(b.getX() + 6.0f, cy + 4.0f, w - 12.0f, h * 0.44f, 6.0f);
+                g.setColour(juce::Colour(0xff18181b)); g.fillEllipse(cx - 8.0f, cy + 1.0f, 16.0f, 10.0f);
                 break;
             }
         }

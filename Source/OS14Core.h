@@ -49,6 +49,7 @@ struct OS14State
     std::atomic<float> camFlashEnv    { 0.0f };
 
     std::atomic<bool>  radarAlarmOn   { false };
+    std::atomic<int>   walletCard     { 0 };     // 0=None, 1=BlackAmex, 2=AppleCard, 3=DeclinedDebit, 4=EBTClip, 5=GiftCardTape
 
     // Analytics & Project Notes
     std::atomic<int>   mixingTicks    { 0 };
@@ -75,7 +76,7 @@ struct OS14State
         crackLevel.store(0); waterLevel.store(0.0f); inBagOfRice.store(false);
         mapsOn.store(false); mapsDriveBy.store(false);
         weatherMode.store(0); camOn.store(false); camSloMo.store(false);
-        camCinematic.store(false); radarAlarmOn.store(false);
+        camCinematic.store(false); radarAlarmOn.store(false); walletCard.store(0);
     }
 };
 
@@ -109,6 +110,26 @@ public:
         noiseSeed = 22222u;
         std::fill(dopplerBuf[0].begin(), dopplerBuf[0].end(), 0.0f);
         std::fill(dopplerBuf[1].begin(), dopplerBuf[1].end(), 0.0f);
+    }
+
+    static bool isAnyActive(const OS14State& st)
+    {
+        return std::abs(st.sideDriveDb.load(std::memory_order_relaxed)) > 0.05f
+            || st.magSafeCase.load(std::memory_order_relaxed) != 0
+            || st.weatherMode.load(std::memory_order_relaxed) != 0
+            || st.mapsOn.load(std::memory_order_relaxed)
+            || st.camOn.load(std::memory_order_relaxed)
+            || std::abs(st.brightness.load(std::memory_order_relaxed) - 0.5f) > 0.02f
+            || st.cellBars.load(std::memory_order_relaxed) < 4
+            || st.isCharging.load(std::memory_order_relaxed)
+            || st.batteryPct.load(std::memory_order_relaxed) < 20.0f
+            || st.crackLevel.load(std::memory_order_relaxed) > 0
+            || st.waterLevel.load(std::memory_order_relaxed) > 0.01f
+            || st.speakerSim.load(std::memory_order_relaxed) != 0
+            || st.dndMode.load(std::memory_order_relaxed)
+            || st.radarAlarmOn.load(std::memory_order_relaxed)
+            || st.walletCard.load(std::memory_order_relaxed) != 0
+            || st.silentMode.load(std::memory_order_relaxed) != 0;
     }
 
     void processSample(float& l, float& r, OS14State& st, double bpm)
@@ -351,7 +372,46 @@ public:
             }
         }
 
-        // 12. Working Left-Side Silent Switch (Dim -12dB or Mono Check)
+        // 12. Apple Wallet Master-Bus Card Color
+        const int card = st.walletCard.load(std::memory_order_relaxed);
+        if (card == 1) // Black Amex: Clean Transparent Mastering Limiter
+        {
+            l = std::tanh(l * 1.45f) * 0.94f;
+            r = std::tanh(r * 1.45f) * 0.94f;
+        }
+        else if (card == 2) // Apple Card: Crisp Titanium Air Sheen
+        {
+            airState[0] += 0.28f * (l - airState[0]);
+            airState[1] += 0.28f * (r - airState[1]);
+            l = std::tanh((l + (l - airState[0]) * 0.45f) * 1.1f);
+            r = std::tanh((r + (r - airState[1]) * 0.45f) * 1.1f);
+        }
+        else if (card == 3) // Declined Debit Card: Gritty Crushed Lo-Fi
+        {
+            if (++crushCnt >= 5)
+            {
+                crushCnt = 0;
+                holdL = std::round(l * 31.0f) / 31.0f;
+                holdR = std::round(r * 31.0f) / 31.0f;
+            }
+            l = std::tanh(holdL * 1.6f) * 0.85f;
+            r = std::tanh(holdR * 1.6f) * 0.85f;
+        }
+        else if (card == 4) // EBT Card: Aggressive Clip-To-Zero Loudness
+        {
+            const float d = 2.8f * jbMult;
+            l = juce::jlimit(-0.92f, 0.92f, l * d);
+            r = juce::jlimit(-0.92f, 0.92f, r * d);
+        }
+        else if (card == 5) // Gift Card: Warm Vintage Tape Glue
+        {
+            lpState[0] += 0.30f * (l - lpState[0]);
+            lpState[1] += 0.30f * (r - lpState[1]);
+            l = std::tanh(lpState[0] * 1.55f) * 0.92f;
+            r = std::tanh(lpState[1] * 1.55f) * 0.92f;
+        }
+
+        // 13. Working Left-Side Silent Switch (Dim -12dB or Mono Check)
         const int sil = st.silentMode.load(std::memory_order_relaxed);
         if (sil == 1) { l *= 0.25f; r *= 0.25f; }
         else if (sil == 2) { const float m = 0.5f * (l + r); l = r = m; }
